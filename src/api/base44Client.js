@@ -72,7 +72,15 @@ export const base44 = {
     // The cookie is http-only, so "maybe": me() answers 401 when there is no session.
     hasToken: () => typeof window !== "undefined",
     setToken: () => {},
-    me: () => call(authMe),
+    me: async () => {
+      // Back from Google with ?neon_auth_session_verifier=…: the SDK's getSession() sends it through
+      // the /api/auth proxy, which swaps it for the session cookie (and strips it from the URL).
+      // Without this, authMe() sees no cookie and the Google sign-in looks like it did nothing.
+      if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("neon_auth_session_verifier")) {
+        await authClient.getSession().catch(() => {});
+      }
+      return call(authMe);
+    },
     // Better Auth answers "Invalid email or password" for unknown emails too; on failure, ask the
     // server which case it is and tag the error with a code the login page can translate.
     loginViaEmailPassword: async (email, password) => {

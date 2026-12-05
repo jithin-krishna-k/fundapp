@@ -15,21 +15,6 @@ import {
 import Logo from "@/components/fund/Logo";
 import { useAuth } from "@/lib/AuthContext";
 
-const WHATSAPP_URL = "https://chat.whatsapp.com/G3eiyehyWr6JKNsy8qVtvv";
-
-function WhatsAppIcon({ className }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className={className}
-      fill="currentColor"
-    >
-      <path d="M20.52 3.48A11.86 11.86 0 0 0 12.07 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.6 5.96L0 24l6.3-1.65a11.87 11.87 0 0 0 5.76 1.47h.01c6.56 0 11.9-5.34 11.91-11.9 0-3.18-1.24-6.17-3.46-8.44ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.64-.24-.38a9.84 9.84 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.12 1.03 6.99 2.9a9.82 9.82 0 0 1 2.9 6.99c0 5.45-4.44 9.9-9.9 9.9Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.66.15-.2.3-.76.97-.93 1.17-.17.2-.34.22-.64.07-.3-.15-1.25-.46-2.38-1.47-.88-.78-1.48-1.75-1.65-2.05-.17-.3-.02-.46.13-.61.13-.13.3-.34.44-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.61-.91-2.2-.24-.58-.48-.5-.67-.5h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.06 2.88 1.21 3.08c.15.2 2.1 3.2 5.08 4.49.71.3 1.26.49 1.69.63.71.22 1.36.19 1.87.12.57-.08 1.76-.72 2.01-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35Z" />
-    </svg>
-  );
-}
-
 const PRINCIPLES = [
   {
     title: "The same amount, every week",
@@ -95,7 +80,7 @@ const STEPS = [
 
 // Sample members for the animated preview, in the order they "pay" each week.
 const DEMO_MEMBERS = [
-  "A. Rahman", "Jithin K.", "Niya T.", "Meghu S.", "Arjun P.", "Fathima R.",
+  "A. Rahman", "Kiran J.", "Niya T.", "Divya S.", "Arjun P.", "Fathima R.",
   "Sanjay V.", "Anu M.", "Rahul D.", "Sneha K.", "Vishnu B.", "Ameen H.",
 ];
 const DEMO_WEEKLY = 250;
@@ -661,15 +646,6 @@ export default function LandingPage() {
                   </Link>
                 </>
               )}
-              <a
-                href={WHATSAPP_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 font-medium text-foreground/80 transition-colors hover:text-primary"
-              >
-                <WhatsAppIcon className="h-4 w-4 text-[#25D366]" />
-                WhatsApp group
-              </a>
             </nav>
           </div>
 
@@ -681,18 +657,6 @@ export default function LandingPage() {
           </div>
         </div>
       </footer>
-
-      <a
-        href={WHATSAPP_URL}
-        target="_blank"
-        rel="noreferrer"
-        aria-label="Join WhatsApp group"
-        title="Join WhatsApp group"
-        className="fixed bottom-5 right-5 z-50 inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#25D366] text-white shadow-[0_12px_30px_-12px_rgba(37,211,102,0.8)] transition-transform hover:-translate-y-0.5 hover:bg-[#1ebe57] sm:bottom-6 sm:right-6"
-      >
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#25D366] opacity-40 [animation-duration:1.8s]" />
-        <WhatsAppIcon className="relative h-7 w-7" />
-      </a>
     </div>
   );
 }
