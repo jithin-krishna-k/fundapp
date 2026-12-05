@@ -1,11 +1,23 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { addDays, isoDate, parseDay, weeksBetween } from "@/lib/format";
+import { addDays, isFundWeekStart, isoDate, parseDay, weeksBetween } from "@/lib/format";
 import { withEnglish } from "@/lib/notification-text";
 import { borrowingInterest } from "@/lib/finance";
+import { isDeveloperEmail } from "@/lib/developer";
+import { planAllocation } from "@/lib/allocation";
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a YYYY-MM-DD date");
+// End date is optional: empty / null means the cycle is open-ended.
+const optionalDay = z.union([isoDay, z.literal(""), z.null()]).optional().transform((v) => v || null);
+
+function assertCloseAfterStart({ start_date, proposed_close_date }) {
+  if (proposed_close_date && proposed_close_date <= start_date) {
+    throw Object.assign(new Error("The close date must be after the start date."), { status: 400 });
+  }
+}
 
 const asArray = (res) => (!res ? [] : Array.isArray(res) ? res : res.items || []);
 const today = () => isoDate(new Date());
@@ -38,7 +50,31 @@ async function firstSettings(b44) {
   return asArray(await b44.entities.FundSettings.list({ sort: "-created_date", limit: 1 }))[0] || null;
 }
 
-async function ensureSettings(b44) {
+// The first page load fires several server fns at once. Without this, each one sees "no settings /
+// no cycle" and creates its own copy (this is how duplicate active cycles appeared). One Node server
+// process runs these, so an in-process single-flight is enough.
+const inflight = new Map();
+function once(key, fn) {
+  if (!inflight.has(key)) inflight.set(key, Promise.resolve().then(fn).finally(() => inflight.delete(key)));
+  return inflight.get(key);
+}
+
+// Run fn after any earlier fn queued under the same key (one at a time per key). Used so two payments
+// for the same member can't both allocate against the same open week.
+const chains = new Map();
+function serial(key, fn) {
+  const run = (chains.get(key) || Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  chains.set(key, tail);
+  tail.then(() => chains.get(key) === tail && chains.delete(key));
+  return run;
+}
+
+function ensureSettings(b44) {
+  return once("settings", () => ensureSettingsUnlocked(b44));
+}
+
+async function ensureSettingsUnlocked(b44) {
   const existing = await firstSettings(b44);
   if (existing) return existing;
   return b44.entities.FundSettings.create({
@@ -54,18 +90,26 @@ async function ensureSettings(b44) {
   });
 }
 
+// Settings name the active cycle; if several rows say "active", that one wins.
 async function currentCycle(b44) {
-  return asArray(await b44.entities.FundCycle.filter({ status: "active" }))[0] || null;
+  const active = asArray(await b44.entities.FundCycle.filter({ status: "active" }));
+  if (active.length <= 1) return active[0] || null;
+  const settings = await firstSettings(b44);
+  return active.find((c) => c.id === settings?.active_cycle_id) || active[0];
 }
 
-async function ensureCycle(b44) {
+function ensureCycle(b44) {
+  return once("cycle", () => ensureCycleUnlocked(b44));
+}
+
+async function ensureCycleUnlocked(b44) {
   const active = await currentCycle(b44);
   if (active) return active;
   const started = new Date();
   const created = await b44.entities.FundCycle.create({
     name: `FUND ${started.getFullYear()}`,
     start_date: today(),
-    proposed_close_date: isoDate(addDays(started, 330)),
+    proposed_close_date: null,
     status: "active",
     opened_by: "System",
   });
@@ -75,7 +119,7 @@ async function ensureCycle(b44) {
 }
 
 async function activeMembers(b44) {
-  return asArray(await b44.entities.Member.filter({ status: "active" }));
+  return asArray(await b44.entities.Member.filter({ status: "active" })).filter((m) => !isDeveloperEmail(m.user_email));
 }
 
 function ledger(txns) {
@@ -122,13 +166,32 @@ export const ensureMember = createServerFn({ method: "POST" })
     const settings = await ensureSettings(b44);
     const cycle = await ensureCycle(b44);
 
+    // Developer admin account: admin access without a Member record (hidden from members).
+    if (isDeveloperEmail(user.email)) {
+      const member = {
+        id: "developer",
+        user_email: user.email,
+        user_id: user.id,
+        full_name: user.full_name || "Developer",
+        fund_role: "super_admin",
+        status: "active",
+        is_developer: true,
+      };
+      return { member, settings, cycle, isFirst: false };
+    }
+
     const existing = await memberFor(b44, user);
     if (existing) {
       const basePatch = existing.user_id || !user.id ? {} : { user_id: user.id };
       if (existing.status === "inactive") {
         const reopened = await b44.entities.Member.update(existing.id, {
           ...basePatch,
-          full_name: user.full_name || existing.full_name || user.email,
+          // Sign-up defaults the account name to the email prefix; don't let that replace a real name.
+          full_name:
+            (user.full_name && user.full_name !== String(user.email || "").split("@")[0] ? user.full_name : null) ||
+            existing.full_name ||
+            user.full_name ||
+            user.email,
           status: "pending",
           fund_role: existing.fund_role === "super_admin" ? "member" : (existing.fund_role || "member"),
           removed_date: null,
@@ -186,8 +249,7 @@ export const removeMember = createServerFn({ method: "POST" })
     if (target.user_email === user.email) throw Object.assign(new Error("You cannot remove yourself."), { status: 400 });
 
     if (target.fund_role === "super_admin") {
-      const admins = asArray(await b44.entities.Member.filter({ fund_role: "super_admin", status: "active" }));
-      if (admins.length <= 1) throw Object.assign(new Error("The last super admin cannot be removed."), { status: 400 });
+      throw Object.assign(new Error("Remove this member's admin role first, then remove them."), { status: 400 });
     }
 
     const removed = await b44.entities.Member.update(target.id, { status: "inactive", removed_date: today() });
@@ -228,11 +290,13 @@ export const inviteMember = createServerFn({ method: "POST" })
     if (!isAdmin(user, me)) throw deny("Only the super admin can invite members.");
 
     const email = data.email.trim().toLowerCase();
+    if (isDeveloperEmail(email)) throw Object.assign(new Error("This is the developer admin account and cannot be a member."), { status: 400 });
     const existing = await findMemberByEmail(b44, email);
     if (existing?.status === "active") throw Object.assign(new Error("This email is already a member."), { status: 400 });
 
     const request = {
       full_name: data.full_name,
+      invite_token: newInviteToken(),
       status: "pending",
       fund_role: "member",
       removed_date: null,
@@ -248,7 +312,34 @@ export const inviteMember = createServerFn({ method: "POST" })
 
     await announceMembershipRequest(b44, data.full_name);
     await audit(b44, user.email, "member_invited", "Member", member.id, `${data.full_name} <${email}>`);
-    return { ok: true, member };
+    return { ok: true, member, invite_token: member.invite_token };
+  });
+
+// Unguessable token for the personal sign-up link (/register?invite=…). Web Crypto: no node import.
+function newInviteToken() {
+  return (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, "");
+}
+
+// Admin: the invite link for someone who hasn't created their login yet (made on demand for
+// members invited before links existed).
+export const getInviteLink = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ member_id: z.string().min(1) }))
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const me = await memberFor(b44, context.user);
+    if (!isAdmin(context.user, me)) throw deny("Only the super admin can share invite links.");
+    const member = await b44.entities.Member.get(data.member_id);
+    if (!member || !["active", "pending"].includes(member.status)) {
+      throw Object.assign(new Error("This person has no open invite."), { status: 400 });
+    }
+    if (member.user_id) throw Object.assign(new Error(`${member.full_name} has already created their account.`), { status: 400 });
+    let token = member.invite_token;
+    if (!token) {
+      token = newInviteToken();
+      await b44.entities.Member.update(member.id, { invite_token: token });
+    }
+    return { invite_token: token, email: member.user_email, full_name: member.full_name };
   });
 
 // One active member's vote on a pending membership request.
@@ -307,6 +398,52 @@ export const voteMembership = createServerFn({ method: "POST" })
     return { ok: true, ...tally };
   });
 
+// Super admin override: activate a pending request without waiting for every vote (rule 9 voting
+// stays the normal path). Recorded on the member and in the audit log so the group can see it.
+export const adminActivateMember = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ member_id: z.string().min(1) }))
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const user = context.user;
+    const me = await memberFor(b44, user);
+    if (!isAdmin(user, me)) throw deny("Only the super admin can activate a member directly.");
+
+    const target = await b44.entities.Member.get(data.member_id);
+    if (!target) throw Object.assign(new Error("Request not found."), { status: 404 });
+    if (target.status !== "pending") throw Object.assign(new Error("This request is already decided."), { status: 400 });
+
+    const by = user.full_name || user.email;
+    await b44.entities.Member.update(target.id, {
+      status: "active",
+      join_date: today(),
+      removed_date: null,
+      join_result: "admin_approved",
+      activated_by: by,
+      activated_date: today(),
+    });
+
+    const voters = await activeMembers(b44);
+    await notifyAll(b44, [target], {
+      title: "അംഗത്വം അനുവദിച്ചു",
+      title_en: "Membership approved",
+      body: "അഡ്മിൻ നിങ്ങളുടെ അംഗത്വം നേരിട്ട് അനുവദിച്ചു.",
+      body_en: "The admin approved your membership directly.",
+      type: "new_member",
+      link: "/",
+    });
+    await notifyAll(b44, voters.filter((m) => m.id !== target.id), {
+      title: "പുതിയ അംഗം",
+      title_en: "New member joined",
+      body: `${target.full_name} നെ അഡ്മിൻ (${by}) നേരിട്ട് അംഗമാക്കി.`,
+      body_en: `${target.full_name} was added directly by the admin (${by}).`,
+      type: "new_member",
+      link: "/members",
+    });
+    await audit(b44, user.email, "membership_admin_approved", "Member", target.id, `${target.full_name} · votes skipped`);
+    return { ok: true };
+  });
+
 /* ── weekly contributions ────────────────────────────────────────────── */
 
 export const generateWeek = createServerFn({ method: "POST" })
@@ -322,6 +459,12 @@ export const generateWeek = createServerFn({ method: "POST" })
     const members = await activeMembers(b44);
     const start = parseDay(data.week_start);
     const end = addDays(start, 6);
+    if (cycle.start_date && data.week_start < cycle.start_date) {
+      throw Object.assign(new Error(`This week is before the fund start date (${cycle.start_date}).`), { status: 400 });
+    }
+    if (!isFundWeekStart(data.week_start, cycle.start_date)) {
+      throw Object.assign(new Error(`Weeks run 7 days from the fund start date (${cycle.start_date}).`), { status: 400 });
+    }
     const existing = asArray(await b44.entities.Contribution.filter({ week_start: data.week_start }));
     const known = new Set(existing.map((c) => c.member_id));
 
@@ -346,12 +489,166 @@ export const generateWeek = createServerFn({ method: "POST" })
     return { created: rows.length };
   });
 
+/* ── advance payments: one amount spread over the member's weeks ─────── */
+
+const fmtWeek = (iso) => {
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
+};
+
+// Plans the allocation for `amount`, refuses if any of it would be left unallocated, then writes the
+// Contribution rows (updating open weeks, creating future ones). Callers must hold serial(`pay:<id>`).
+async function allocateToWeeks(b44, { member, cycle, settings, amount, method, paymentDate }) {
+  if (!cycle?.start_date) throw Object.assign(new Error("Set the fund start date first."), { status: 400 });
+  const rows = asArray(await b44.entities.Contribution.filter({ member_id: member.id, cycle_id: cycle.id }));
+  const weeklyAmount = Number(settings.weekly_amount) || 250;
+  const plan = planAllocation({
+    rows,
+    startDate: cycle.start_date,
+    closeDate: cycle.proposed_close_date,
+    weeklyAmount,
+    amount,
+    joinDate: member.join_date,
+  });
+  if (plan.leftover > 0) {
+    const max = Number(amount) - plan.leftover;
+    throw Object.assign(
+      new Error(
+        `₹${amount} is more than this member can pay ahead (max ₹${max}${cycle.proposed_close_date ? ` before the cycle ends ${cycle.proposed_close_date}` : ""}).`
+      ),
+      { status: 400 }
+    );
+  }
+
+  const created = [];
+  const saved = [];
+  for (const a of plan.allocations) {
+    const paid = a.amount_before + a.amount;
+    const patch = {
+      amount_paid: paid,
+      status: a.settles ? "paid" : "partial",
+      paid_date: paymentDate,
+      method,
+    };
+    if (a.contribution_id) {
+      await b44.entities.Contribution.update(a.contribution_id, patch);
+      saved.push({ ...a });
+    } else {
+      created.push(a);
+    }
+  }
+  if (created.length) {
+    const newRows = await b44.entities.Contribution.bulkCreate(
+      created.map((a) => ({
+        cycle_id: cycle.id,
+        member_id: member.id,
+        member_name: member.full_name,
+        member_email: member.user_email,
+        week_label: `${a.week_start} → ${a.week_end}`,
+        week_start: a.week_start,
+        week_end: a.week_end,
+        due_date: a.week_end,
+        amount_due: a.amount_due,
+        amount_paid: a.amount_before + a.amount,
+        status: a.settles ? "paid" : "partial",
+        paid_date: paymentDate,
+        method,
+      }))
+    );
+    asArray(newRows).forEach((row, i) => saved.push({ ...created[i], contribution_id: row?.id || null }));
+  }
+  saved.sort((x, y) => (x.week_start < y.week_start ? -1 : 1));
+  return { ...plan, allocations: saved };
+}
+
+const allocationSummary = (allocations) =>
+  allocations.map((a) => ({ contribution_id: a.contribution_id, week_start: a.week_start, amount: a.amount, settles: a.settles }));
+
+async function notifyPaymentAllocated(b44, member, amount, plan) {
+  if (!member?.user_email || !plan.allocations.length) return;
+  const first = plan.allocations[0].week_start;
+  const last = plan.allocations[plan.allocations.length - 1].week_end;
+  await notifyAll(b44, [member], {
+    title: "പേയ്‌മെന്റ് ലഭിച്ചു",
+    title_en: "Payment received",
+    body: `₹${amount} ലഭിച്ചു · ${plan.weeksCovered} ആഴ്ച (${fmtWeek(first)} – ${fmtWeek(last)}).`,
+    body_en: `₹${amount} received · covers ${plan.weeksCovered} week${plan.weeksCovered === 1 ? "" : "s"} (${fmtWeek(first)} – ${fmtWeek(last)}).`,
+    type: "payment",
+    link: "/contributions",
+  });
+}
+
+// Admin / cash handler records a payment of any amount; it is spread across the member's weeks.
+export const recordPayment = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(
+    z.object({
+      member_id: z.string().min(1),
+      amount: z.number().positive().max(1_000_000),
+      method: z.enum(["cash", "online"]),
+      payment_date: isoDay,
+      reference: z.string().trim().max(100).optional(),
+      screenshot_uri: z.string().max(200).optional(),
+      note: z.string().trim().max(400).optional(),
+    })
+  )
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const user = context.user;
+    const me = await memberFor(b44, user);
+    if (!isHandler(user, me)) throw deny("Only the cash handler or super admin can record payments.");
+    if (data.payment_date > today()) throw Object.assign(new Error("The payment date can't be in the future."), { status: 400 });
+    if (data.method === "online" && !data.screenshot_uri) {
+      throw Object.assign(new Error("Upload the payment proof for online payments."), { status: 400 });
+    }
+
+    const member = await b44.entities.Member.get(data.member_id);
+    if (!member || member.status !== "active") throw Object.assign(new Error("That member isn't active."), { status: 400 });
+    const settings = await ensureSettings(b44);
+    const cycle = await ensureCycle(b44);
+    const amount = Math.round(data.amount * 100) / 100;
+
+    return serial(`pay:${member.id}`, async () => {
+      const plan = await allocateToWeeks(b44, { member, cycle, settings, amount, method: data.method, paymentDate: data.payment_date });
+      const recorder = user.full_name || user.email;
+      const txn = await b44.entities.Transaction.create({
+        ref: await nextRef(b44),
+        cycle_id: cycle.id,
+        member_id: member.id,
+        member_name: member.full_name,
+        category: "weekly_contribution",
+        amount,
+        direction: "in",
+        method: data.method,
+        status: "verified",
+        txn_date: data.payment_date,
+        reference: data.reference || undefined,
+        screenshot_url: data.screenshot_uri || undefined,
+        description:
+          data.note ||
+          `Weekly contribution · ${plan.weeksCovered} week${plan.weeksCovered === 1 ? "" : "s"} from ${plan.allocations[0]?.week_start}`,
+        recorded_by: recorder,
+        verified_by: recorder,
+        verified_date: today(),
+        allocations: allocationSummary(plan.allocations),
+        weeks_covered: plan.weeksCovered,
+      });
+      await notifyPaymentAllocated(b44, member, amount, plan);
+      await audit(b44, user.email, "contribution_payment", "Transaction", txn.id,
+        `${data.method} ₹${amount} → ${plan.weeksCovered} week(s)${data.reference ? ` · ref ${data.reference}` : ""}`);
+      return { transaction: txn, allocations: plan.allocations, weeksCovered: plan.weeksCovered, fullWeeks: plan.fullWeeks };
+    });
+  });
+
 export const submitContributionPayment = createServerFn({ method: "POST" })
   .middleware([requireUser])
   .validator(
     z.object({
       contribution_id: z.string(),
       method: z.enum(["cash", "online"]),
+      // Optional: more than the week's balance pays ahead; omitted = exactly the week's balance.
+      amount: z.number().positive().max(1_000_000).optional(),
+      reference: z.string().trim().max(100).optional(),
       screenshot_uri: z.string().optional(),
       note: z.string().max(400).optional(),
     })
@@ -378,46 +675,72 @@ export const submitContributionPayment = createServerFn({ method: "POST" })
     if (pending.length) throw Object.assign(new Error("A payment for this week is already awaiting verification."), { status: 400 });
 
     const remaining = Math.max(0, Number(contribution.amount_due) - Number(contribution.amount_paid || 0));
-    const verified = data.method === "cash";
+    const amount = Math.round((data.amount ?? remaining) * 100) / 100;
+    if (!(amount > 0)) throw Object.assign(new Error("Enter an amount to pay."), { status: 400 });
 
+    // Cash recorded by the handler is final: allocate it straight away.
+    if (data.method === "cash") {
+      const member = await b44.entities.Member.get(contribution.member_id);
+      const settings = await ensureSettings(b44);
+      const cycle = await ensureCycle(b44);
+      return serial(`pay:${member.id}`, async () => {
+        const plan = await allocateToWeeks(b44, { member, cycle, settings, amount, method: "cash", paymentDate: today() });
+        const recorder = user.full_name || user.email;
+        const txn = await b44.entities.Transaction.create({
+          ref: await nextRef(b44),
+          cycle_id: cycle.id,
+          member_id: member.id,
+          member_name: member.full_name,
+          category: "weekly_contribution",
+          amount,
+          direction: "in",
+          method: "cash",
+          status: "verified",
+          txn_date: today(),
+          reference: data.reference || undefined,
+          description: data.note || `Weekly contribution · ${plan.weeksCovered} week(s) from ${plan.allocations[0]?.week_start}`,
+          recorded_by: recorder,
+          verified_by: recorder,
+          verified_date: today(),
+          related_id: contribution.id,
+          allocations: allocationSummary(plan.allocations),
+          weeks_covered: plan.weeksCovered,
+        });
+        await notifyPaymentAllocated(b44, member, amount, plan);
+        await audit(b44, user.email, "contribution_payment", "Transaction", txn.id, `cash ₹${amount} → ${plan.weeksCovered} week(s)`);
+        return txn;
+      });
+    }
+
+    // Online: held as pending until verified; allocation happens in reviewTransaction.
     const txn = await b44.entities.Transaction.create({
       ref: await nextRef(b44),
       cycle_id: contribution.cycle_id,
       member_id: contribution.member_id,
       member_name: contribution.member_name,
       category: "weekly_contribution",
-      amount: remaining,
+      amount,
       direction: "in",
       method: data.method,
-      status: verified ? "verified" : "pending",
+      status: "pending",
       txn_date: today(),
-      description: data.note || `Weekly contribution · ${contribution.week_start}`,
+      reference: data.reference || undefined,
+      description: data.note || (amount > remaining ? `Advance payment · from ${contribution.week_start}` : `Weekly contribution · ${contribution.week_start}`),
       screenshot_url: data.screenshot_uri,
       recorded_by: user.full_name || user.email,
-      verified_by: verified ? user.full_name || user.email : undefined,
-      verified_date: verified ? today() : undefined,
       related_id: contribution.id,
     });
 
-    if (verified) {
-      await b44.entities.Contribution.update(contribution.id, {
-        amount_paid: Number(contribution.amount_paid || 0) + remaining,
-        status: "paid",
-        paid_date: today(),
-        method: "cash",
-      });
-    } else {
-      const handlers = asArray(await b44.entities.Member.filter({ fund_role: "cash_handler" }));
-      const admins = asArray(await b44.entities.Member.filter({ fund_role: "super_admin" }));
-      await notifyAll(b44, [...handlers, ...admins], {
-        title: "പുതിയ ഓൺലൈൻ പേയ്‌മെന്റ്",
-        body: `${contribution.member_name} ₹${remaining} ഓൺലൈൻ ആയി അയച്ചു. സ്ക്രീൻഷോട്ട് പരിശോധിക്കുക.`,
-        type: "verification",
-        link: "/transactions",
-      });
-    }
+    const handlers = asArray(await b44.entities.Member.filter({ fund_role: "cash_handler" }));
+    const admins = asArray(await b44.entities.Member.filter({ fund_role: "super_admin" }));
+    await notifyAll(b44, [...handlers, ...admins], {
+      title: "പുതിയ ഓൺലൈൻ പേയ്‌മെന്റ്",
+      body: `${contribution.member_name} ₹${amount} ഓൺലൈൻ ആയി അയച്ചു. സ്ക്രീൻഷോട്ട് പരിശോധിക്കുക.`,
+      type: "verification",
+      link: "/transactions",
+    });
 
-    await audit(b44, user.email, "contribution_payment", "Contribution", contribution.id, `${data.method} ₹${remaining}`);
+    await audit(b44, user.email, "contribution_payment", "Contribution", contribution.id, `${data.method} ₹${amount} (pending)`);
     return txn;
   });
 
@@ -444,20 +767,31 @@ export const reviewTransaction = createServerFn({ method: "POST" })
       return { ok: true };
     }
 
-    await b44.entities.Transaction.update(txn.id, {
-      status: "verified",
-      verified_by: user.full_name || user.email,
-      verified_date: today(),
-    });
-
-    if (txn.category === "weekly_contribution" && txn.related_id) {
-      const contribution = await b44.entities.Contribution.get(txn.related_id);
-      const paid = Number(contribution.amount_paid || 0) + Number(txn.amount || 0);
-      await b44.entities.Contribution.update(contribution.id, {
-        amount_paid: paid,
-        status: paid >= Number(contribution.amount_due) ? "paid" : "partial",
-        paid_date: today(),
-        method: txn.method,
+    // Contribution payments: spread the amount over the member's weeks (oldest open week first,
+    // then ahead). Allocate before marking verified so a refused allocation leaves it pending.
+    if (txn.category === "weekly_contribution" && txn.member_id) {
+      const member = await b44.entities.Member.get(txn.member_id);
+      const settings = await ensureSettings(b44);
+      const cycle = await ensureCycle(b44);
+      await serial(`pay:${member.id}`, async () => {
+        const fresh = await b44.entities.Transaction.get(txn.id);
+        if (fresh.status !== "pending") throw Object.assign(new Error("This entry is already handled."), { status: 400 });
+        const amount = Number(txn.amount) || 0;
+        const plan = await allocateToWeeks(b44, { member, cycle, settings, amount, method: txn.method, paymentDate: txn.txn_date || today() });
+        await b44.entities.Transaction.update(txn.id, {
+          status: "verified",
+          verified_by: user.full_name || user.email,
+          verified_date: today(),
+          allocations: allocationSummary(plan.allocations),
+          weeks_covered: plan.weeksCovered,
+        });
+        await notifyPaymentAllocated(b44, member, amount, plan);
+      });
+    } else {
+      await b44.entities.Transaction.update(txn.id, {
+        status: "verified",
+        verified_by: user.full_name || user.email,
+        verified_date: today(),
       });
     }
 
@@ -1104,8 +1438,8 @@ export const startCycle = createServerFn({ method: "POST" })
   .validator(
     z.object({
       name: z.string().min(2).max(80),
-      start_date: z.string(),
-      proposed_close_date: z.string(),
+      start_date: isoDay,
+      proposed_close_date: optionalDay,
       opening_note: z.string().max(300).optional(),
     })
   )
@@ -1114,6 +1448,7 @@ export const startCycle = createServerFn({ method: "POST" })
     const user = context.user;
     const me = await memberFor(b44, user);
     if (!isAdmin(user, me)) throw deny("Only the super admin can start a cycle.");
+    assertCloseAfterStart(data);
 
     const active = await currentCycle(b44);
     if (active) throw Object.assign(new Error("Close the current cycle first."), { status: 400 });
@@ -1127,7 +1462,10 @@ export const startCycle = createServerFn({ method: "POST" })
       opened_by: user.full_name || user.email,
     });
     const settings = await ensureSettings(b44);
-    await b44.entities.FundSettings.update(settings.id, { active_cycle_id: created.id });
+    await b44.entities.FundSettings.update(settings.id, {
+      active_cycle_id: created.id,
+      week_start_day: parseDay(data.start_date).getDay(),
+    });
 
     const members = await activeMembers(b44);
     await notifyAll(b44, members, {
@@ -1138,6 +1476,38 @@ export const startCycle = createServerFn({ method: "POST" })
     });
     await audit(b44, user.email, "cycle_started", "FundCycle", created.id, data.name);
     return created;
+  });
+
+// Set the fund start date (and expected close date) of the active cycle.
+export const updateCycleDates = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ start_date: isoDay, proposed_close_date: optionalDay }))
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const user = context.user;
+    const me = await memberFor(b44, user);
+    if (!isAdmin(user, me)) throw deny("Only the super admin can change the fund dates.");
+    assertCloseAfterStart(data);
+
+    const cycle = await currentCycle(b44);
+    if (!cycle) throw Object.assign(new Error("There is no active cycle."), { status: 400 });
+
+    const updated = await b44.entities.FundCycle.update(cycle.id, {
+      start_date: data.start_date,
+      proposed_close_date: data.proposed_close_date,
+    });
+    // Weeks run from the start date, so the week-start weekday follows it.
+    const settings = await ensureSettings(b44);
+    await b44.entities.FundSettings.update(settings.id, { week_start_day: parseDay(data.start_date).getDay() });
+    await audit(
+      b44,
+      user.email,
+      "cycle_dates_changed",
+      "FundCycle",
+      cycle.id,
+      `${cycle.start_date || "—"} → ${data.start_date}; close ${cycle.proposed_close_date || "open"} → ${data.proposed_close_date || "open"}`
+    );
+    return updated;
   });
 
 export const recordHandover = createServerFn({ method: "POST" })

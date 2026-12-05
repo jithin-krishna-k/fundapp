@@ -68,6 +68,25 @@ export function OrDivider() {
 }
 
 // A link between auth screens that carries the way back (?returnTo=) along.
+// Hands the email typed on /login over to /register so an invitee doesn't retype it.
+const SIGNUP_EMAIL_KEY = "fund:signup-email";
+export function rememberSignupEmail(email) {
+  try {
+    sessionStorage.setItem(SIGNUP_EMAIL_KEY, String(email || "").trim());
+  } catch {
+    /* storage unavailable — the field just starts empty */
+  }
+}
+// Read without clearing: React may run a state initializer twice in development, and the value is
+// tab-scoped (sessionStorage) and overwritten on the next failed login anyway.
+export function takeSignupEmail() {
+  try {
+    return sessionStorage.getItem(SIGNUP_EMAIL_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
 export function AuthLink({ to, returnTo, className = "font-medium text-primary hover:underline", children }) {
   return (
     <Link to={to} search={returnToSearch(returnTo)} className={className}>

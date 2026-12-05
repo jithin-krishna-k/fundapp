@@ -3,6 +3,9 @@ import { toast } from "sonner";
 import { Loader2, Upload } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import AllocationPreview, { useAllocationPlan } from "@/components/contributions/AllocationPreview";
+import { useFund } from "@/lib/FundContext";
 import { Button } from "@/components/ui/button";
 import Field from "@/components/fund/Field";
 import { submitContributionPayment } from "@/lib/server-fns";
@@ -19,8 +22,17 @@ export default function PayDialog({ contribution, allowCash, onDone, open, onOpe
   const [busy, setBusy] = useState(false);
 
   const remaining = Math.max(0, Number(contribution?.amount_due || 0) - Number(contribution?.amount_paid || 0));
+  const { members } = useFund();
+  const member = members.find((m) => m.id === contribution?.member_id) || null;
+  const [amountText, setAmountText] = useState(String(remaining));
+  const [reference, setReference] = useState("");
+  const amount = Number(amountText);
+  const plan = useAllocationPlan(member, amount);
+  const weekly = Number(contribution?.amount_due) || 250;
 
   const submit = async () => {
+    if (!(amount > 0)) return toast.error(t("തുക നൽകുക", "Enter an amount"));
+    if (plan && plan.leftover > 0) return toast.error(t("തുക വളരെ കൂടുതലാണ്", "That amount is more than can be paid ahead"));
     if (method === "online" && !file) {
       toast.error(t("ഓൺലൈൻ പേയ്‌മെന്റിന് സ്ക്രീൻഷോട്ട് വേണം", "A screenshot is required for online payments"));
       return;
@@ -30,7 +42,14 @@ export default function PayDialog({ contribution, allowCash, onDone, open, onOpe
       let screenshot_uri;
       if (file) screenshot_uri = await uploadPrivate(file);
       await submitContributionPayment({
-        data: { contribution_id: contribution.id, method, screenshot_uri, note: note || undefined },
+        data: {
+          contribution_id: contribution.id,
+          method,
+          amount,
+          reference: reference.trim() || undefined,
+          screenshot_uri,
+          note: note || undefined,
+        },
       });
       toast.success(
         method === "cash"
@@ -73,6 +92,24 @@ export default function PayDialog({ contribution, allowCash, onDone, open, onOpe
             </p>
           </div>
 
+          <Field label={t("അടയ്ക്കുന്ന തുക (₹) — മുൻകൂറായും അടയ്ക്കാം", "Amount to pay (₹) — you can pay ahead")}>
+            <Input type="number" inputMode="decimal" min="1" step="1" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {[1, 2, 4, 8].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setAmountText(String(n === 1 ? remaining : remaining + weekly * (n - 1)))}
+                  className="rounded-full border border-border px-2.5 py-1 text-[12px] text-foreground/70"
+                >
+                  {n} {t("ആഴ്ച", n === 1 ? "week" : "weeks")}
+                </button>
+              ))}
+            </div>
+          </Field>
+
+          <AllocationPreview plan={plan} amount={amount} />
+
           <div>
             <span className={cn("text-[13px] text-muted-foreground", lang === "en" ? "" : "font-mal")}>
               {t("പേയ്‌മെന്റ് രീതി", "Payment method")}
@@ -112,6 +149,12 @@ export default function PayDialog({ contribution, allowCash, onDone, open, onOpe
             </Field>
           )}
 
+          {method === "online" && (
+            <Field label={t("ഇടപാട് റഫറൻസ്", "Transaction reference")}>
+              <Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={100} placeholder={t("UPI റഫ. (ഐച്ഛികം)", "UPI ref (optional)")} />
+            </Field>
+          )}
+
           <Field label={t("കുറിപ്പ്", "Note")}>
             <Textarea
               value={note}
@@ -123,7 +166,7 @@ export default function PayDialog({ contribution, allowCash, onDone, open, onOpe
 
           <Button
             onClick={submit}
-            disabled={busy || remaining <= 0}
+            disabled={busy || !(amount > 0) || (plan && plan.leftover > 0)}
             className="w-full rounded-full bg-primary py-5 text-[14px] text-primary-foreground"
           >
             {busy ? (

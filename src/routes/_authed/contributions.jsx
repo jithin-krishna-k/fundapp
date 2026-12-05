@@ -1,13 +1,15 @@
 ﻿import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { BellRing, ChevronLeft, ChevronRight, RefreshCw, Wallet } from "lucide-react";
+import { BellRing, ChevronLeft, ChevronRight, IndianRupee, RefreshCw, Wallet } from "lucide-react";
 import PageHeader from "@/components/fund/PageHeader";
 import SectionHeading from "@/components/fund/SectionHeading";
 import StatusPill from "@/components/fund/StatusPill";
 import EmptyState from "@/components/fund/EmptyState";
 import PayDialog from "@/components/contributions/PayDialog";
 import PendingPayments from "@/components/contributions/PendingPayments";
+import RecordPaymentDialog from "@/components/contributions/RecordPaymentDialog";
+import { paidThrough } from "@/lib/allocation";
 import { useFund } from "@/lib/FundContext";
 import { useLang } from "@/lib/LangContext";
 import { cn } from "@/lib/utils";
@@ -22,10 +24,29 @@ export const Route = createFileRoute("/_authed/contributions")({
 function ContributionsPage() {
   const fund = useFund();
   const { lang, t } = useLang();
-  const { contributions, settings, myMember, isHandler, transactions, members } = fund;
+  const { contributions, settings, myMember, isHandler, transactions, members, cycle } = fund;
   const [weekStart, setWeekStart] = useState(fund.weekStart);
   const [payTarget, setPayTarget] = useState(null);
+  const [record, setRecord] = useState(null); // { memberId } while the Record payment dialog is open
   const [busy, setBusy] = useState(false);
+  const locale = lang === "en" ? "en-IN" : "ml-IN";
+
+  // Last fully-paid week per member (without gaps) — shows how far ahead someone has paid.
+  const paidTill = useMemo(() => {
+    const map = new Map();
+    if (!cycle?.start_date) return map;
+    const byMember = new Map();
+    for (const c of contributions) {
+      if (c.cycle_id !== cycle.id) continue;
+      if (!byMember.has(c.member_id)) byMember.set(c.member_id, []);
+      byMember.get(c.member_id).push(c);
+    }
+    for (const [id, list] of byMember) {
+      const last = paidThrough({ rows: list, startDate: cycle.start_date });
+      if (last) map.set(id, last.week_end);
+    }
+    return map;
+  }, [contributions, cycle]);
 
   const rows = useMemo(
     () => contributions.filter((c) => c.week_start === weekStart).sort((a, b) => (a.member_name || "").localeCompare(b.member_name || "")),
@@ -91,9 +112,15 @@ function ContributionsPage() {
           isHandler ? (
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap">
               <button
+                onClick={() => setRecord({ memberId: "" })}
+                className="flex w-full items-center justify-center gap-1.5 rounded-full bg-primary px-4 py-2 text-[13px] text-primary-foreground sm:w-auto"
+              >
+                <IndianRupee className="h-3.5 w-3.5" strokeWidth={1.8} /> {t("പേയ്‌മെന്റ് രേഖപ്പെടുത്തുക", "Record payment")}
+              </button>
+              <button
                 onClick={generate}
                 disabled={busy}
-                className="flex w-full items-center justify-center gap-1.5 rounded-full bg-primary px-4 py-2 text-[13px] text-primary-foreground disabled:opacity-60 sm:w-auto"
+                className="flex w-full items-center justify-center gap-1.5 rounded-full border border-border bg-card px-4 py-2 text-[13px] text-foreground/80 disabled:opacity-60 sm:w-auto"
               >
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.8} /> {t("ഈ ആഴ്ച സൃഷ്ടിക്കുക", "Generate this week")}
               </button>
@@ -185,6 +212,11 @@ function ContributionsPage() {
                       {row.paid_date ? ` · ${formatDate(row.paid_date, lang === "en" ? "en-IN" : "ml-IN")}` : ""}
                       {late.interest > 0 ? ` · ${t("പലിശ", "Interest")} ${inr(late.interest)}` : ""}
                     </p>
+                    {paidTill.get(row.member_id) > row.week_end && (
+                      <p className="mt-0.5 text-[11.5px] text-primary">
+                        {t(`${formatDate(paidTill.get(row.member_id), locale)} വരെ മുൻകൂറായി അടച്ചു`, `Paid ahead till ${formatDate(paidTill.get(row.member_id), locale)}`)}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                     <StatusPill tone={status}>
@@ -196,13 +228,22 @@ function ContributionsPage() {
                             ? t("ഭാഗികം", "Partial")
                             : t("ബാക്കി", "Pending")}
                     </StatusPill>
-                    {status !== "paid" && (isMine || isHandler) && (
+                    {isHandler ? (
                       <button
-                        onClick={() => setPayTarget(row)}
+                        onClick={() => setRecord({ memberId: row.member_id })}
                         className="rounded-full bg-primary/10 px-3 py-1.5 text-[12.5px] text-primary"
                       >
-                        {isMine ? t("അടയ്ക്കുക", "Pay") : t("പണം രേഖപ്പെടുത്തുക", "Record cash")}
+                        {status === "paid" ? t("മുൻകൂർ അടവ്", "Pay ahead") : t("പേയ്‌മെന്റ്", "Record payment")}
                       </button>
+                    ) : (
+                      isMine && (
+                        <button
+                          onClick={() => setPayTarget(row)}
+                          className="rounded-full bg-primary/10 px-3 py-1.5 text-[12.5px] text-primary"
+                        >
+                          {status === "paid" ? t("മുൻകൂർ അടയ്ക്കുക", "Pay ahead") : t("അടയ്ക്കുക", "Pay")}
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -221,6 +262,11 @@ function ContributionsPage() {
 
       <section>
         <SectionHeading ml="എന്റെ വരവ് ചരിത്രം" en="My contribution history" />
+        {myMember && paidTill.get(myMember.id) && (
+          <p className="mb-2 text-[13px] text-muted-foreground">
+            {t(`${formatDate(paidTill.get(myMember.id), locale)} വരെ അടച്ചു`, `Paid up to ${formatDate(paidTill.get(myMember.id), locale)}`)}
+          </p>
+        )}
         {myHistory.length === 0 ? (
           <EmptyState icon={Wallet} ml="വരവ് രേഖകളൊന്നുമില്ല" en="No contribution records yet" />
         ) : (
@@ -248,6 +294,15 @@ function ContributionsPage() {
           </div>
         )}
       </section>
+
+      {isHandler && (
+        <RecordPaymentDialog
+          open={!!record}
+          memberId={record?.memberId}
+          onOpenChange={(next) => !next && setRecord(null)}
+          onDone={() => fund.reload()}
+        />
+      )}
 
       {payTarget && (
         <PayDialog

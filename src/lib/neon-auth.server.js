@@ -4,6 +4,7 @@
 import { createAuthServer, extractNeonAuthCookies } from "@neon/auth/server";
 import { getRequest, setCookie } from "@tanstack/react-start/server";
 import { requireEnv } from "@/lib/env.server";
+import { isDeveloperEmail } from "@/lib/developer";
 
 export const authConfig = {
   get baseUrl() {
@@ -36,7 +37,7 @@ export function getAuth() {
 
 // The app's user shape (what server-fns.js and the UI read): id, email, full_name, role.
 export const toAppUser = (u) =>
-  u && { id: u.id, email: String(u.email || "").toLowerCase(), full_name: u.name || u.email, role: u.role || "user" };
+  u && { id: u.id, email: String(u.email || "").toLowerCase(), full_name: u.name || u.email, role: isDeveloperEmail(u.email) ? "admin" : u.role || "user" };
 
 // The signed-in user for this request, or null. Reads the session cookie (no token in the request body).
 export async function sessionUser() {

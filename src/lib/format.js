@@ -77,6 +77,28 @@ export function startOfWeek(date = new Date(), startDay = 1) {
   return d;
 }
 
+/**
+ * The week to show as "this week". With a fund start date, weeks are 7-day blocks counted from that
+ * date (start → start+6, start+7 → start+13, …); before the fund starts that is its first week.
+ * Without one, it falls back to the calendar week beginning on `startDay`.
+ */
+export function fundWeekStart(now = new Date(), startDay = 1, fundStartDate) {
+  if (!fundStartDate) return startOfWeek(now, startDay);
+  const start = parseDay(fundStartDate);
+  const today = parseDay(now);
+  today.setHours(0, 0, 0, 0);
+  if (today <= start) return start;
+  const days = Math.round((today - start) / 86_400_000); // round: absorbs DST hour shifts
+  return addDays(start, Math.floor(days / 7) * 7);
+}
+
+/** True when `weekStart` (YYYY-MM-DD) begins one of the fund's 7-day weeks. */
+export function isFundWeekStart(weekStart, fundStartDate) {
+  if (!fundStartDate) return true;
+  const days = Math.round((parseDay(weekStart) - parseDay(fundStartDate)) / 86_400_000);
+  return ((days % 7) + 7) % 7 === 0;
+}
+
 export function addDays(date, days) {
   const d = parseDay(date);
   d.setDate(d.getDate() + days);

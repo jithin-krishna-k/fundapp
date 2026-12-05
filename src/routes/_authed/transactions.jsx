@@ -29,12 +29,15 @@ const statusLabel = {
 function TransactionsPage() {
   const { t: tr } = useLang();
   const fund = useFund();
-  const { transactions, isHandler } = fund;
+  const { transactions, isHandler, myMember } = fund;
   const [category, setCategory] = useState("all");
   const [status, setStatus] = useState("all");
   const [busy, setBusy] = useState(null);
 
-  const rows = transactions.filter(
+  // Admin and cash handler (isHandler covers both) see the whole ledger; a regular member sees
+  // only their own entries.
+  const visible = isHandler ? transactions : transactions.filter((t) => myMember?.id && t.member_id === myMember.id);
+  const rows = visible.filter(
     (t) => (category === "all" || t.category === category) && (status === "all" || t.status === status)
   );
 
@@ -79,12 +82,19 @@ function TransactionsPage() {
   return (
     <div className="page-enter space-y-5">
       <PageHeader
-        ml="ഇടപാടുകൾ"
-        en="Transactions ledger"
-        description={tr(
-          "എല്ലാ സാമ്പത്തിക ഇടപാടുകളുടെയും സ്ഥിരമായ രേഖ. സ്ഥിരീകരിച്ച ഇടപാടുകൾ മാറ്റാൻ കഴിയില്ല.",
-          "A permanent record of every financial transaction. Verified transactions cannot be changed."
-        )}
+        ml={isHandler ? "ഇടപാടുകൾ" : "എന്റെ ഇടപാടുകൾ"}
+        en={isHandler ? "Transactions ledger" : "My transactions"}
+        description={
+          isHandler
+            ? tr(
+                "എല്ലാ സാമ്പത്തിക ഇടപാടുകളുടെയും സ്ഥിരമായ രേഖ. സ്ഥിരീകരിച്ച ഇടപാടുകൾ മാറ്റാൻ കഴിയില്ല.",
+                "A permanent record of every financial transaction. Verified transactions cannot be changed."
+              )
+            : tr(
+                "നിങ്ങളുടെ പേയ്‌മെന്റുകളും വായ്പകളും മറ്റ് ഇടപാടുകളും. സ്ഥിരീകരിച്ച ഇടപാടുകൾ മാറ്റാൻ കഴിയില്ല.",
+                "Your payments, loans and other entries. Verified transactions cannot be changed."
+              )
+        }
         action={
           <button
             onClick={exportCsv}

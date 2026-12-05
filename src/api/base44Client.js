@@ -82,7 +82,11 @@ export const base44 = {
         if (err.status !== 401 && !/invalid email or password/i.test(err.message)) throw err;
         const status = await call(loginEmailStatus, { email }).catch(() => null);
         if (status && !status.registered) {
-          throw Object.assign(new Error("This email is not registered"), { status: err.status, code: "EMAIL_NOT_REGISTERED" });
+          throw Object.assign(new Error("This email is not registered"), {
+            status: err.status,
+            code: "EMAIL_NOT_REGISTERED",
+            invited: !!status.invited,
+          });
         }
         if (status && !status.hasPassword) {
           throw Object.assign(new Error("This account uses Google sign-in"), { status: err.status, code: "NO_PASSWORD" });

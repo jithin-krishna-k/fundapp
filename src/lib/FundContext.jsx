@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { isDeveloperEmail } from "@/lib/developer";
 import { base44 } from "@/api/base44Client";
 import { ensureMember } from "@/lib/server-fns";
 import { useAuth } from "@/lib/AuthContext";
-import { isoDate, startOfWeek } from "@/lib/format";
+import { fundWeekStart, isoDate } from "@/lib/format";
 import { borrowingInterest } from "@/lib/finance";
 
 const FundContext = createContext(null);
@@ -33,7 +34,7 @@ export function FundProvider({ children }) {
           base44.entities.RuleProposal.list({ sort: "-created_date", limit: 100 }),
         ]);
 
-      const members = asArray(membersRes);
+      const members = asArray(membersRes).filter((m) => !isDeveloperEmail(m.user_email));
       const myEmail = String(user.email || "").trim().toLowerCase();
       const myMember =
         members.find((m) => String(m.user_email || "").trim().toLowerCase() === myEmail) || boot.member;
@@ -72,7 +73,7 @@ export function FundProvider({ children }) {
         outstanding += Math.max(0, total - Number(w.amount_paid || 0));
       }
 
-      const weekStart = isoDate(startOfWeek(new Date(), boot.settings?.week_start_day ?? 1));
+      const weekStart = isoDate(fundWeekStart(new Date(), boot.settings?.week_start_day ?? 1, boot.cycle?.start_date));
       const weekContributions = contributions
         .filter((c) => c.week_start === weekStart)
         .sort((a, b) => (a.member_name || "").localeCompare(b.member_name || ""));

@@ -11,8 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useFund } from "@/lib/FundContext";
 import { useAuth } from "@/lib/AuthContext";
-import { addDays, formatDate, inr, isoDate } from "@/lib/format";
-import { closeCycle, saveFundSettings, startCycle } from "@/lib/server-fns";
+import { addDays, formatDate, inr, isoDate, parseDay } from "@/lib/format";
+import { closeCycle, saveFundSettings, startCycle, updateCycleDates } from "@/lib/server-fns";
 import { cn } from "@/lib/utils";
 import { useLang } from "@/lib/LangContext";
 
@@ -28,6 +28,7 @@ function SettingsPage() {
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [cycleOpen, setCycleOpen] = useState(false);
+  const [datesOpen, setDatesOpen] = useState(false);
 
   useEffect(() => {
     if (!settings || form) return;
@@ -51,7 +52,7 @@ function SettingsPage() {
       await saveFundSettings({
         data: {
           weekly_amount: Number(form.weekly_amount),
-          week_start_day: Number(form.week_start_day),
+          week_start_day: cycle?.start_date ? parseDay(cycle.start_date).getDay() : Number(form.week_start_day),
           late_interest_per_week: Number(form.late_interest_per_week),
           late_interest_grace_weeks: Number(form.late_interest_grace_weeks),
           borrowing_interest_percent: Number(form.borrowing_interest_percent),
@@ -109,11 +110,15 @@ function SettingsPage() {
               </Field>
               <Field
                 label={t("ആഴ്ച ആരംഭിക്കുന്ന ദിവസം", "Week starts on")}
-                hint={t("സംഭാവന ആഴ്ച ഈ ദിവസം മുതൽ 7 ദിവസം", "Each contribution week runs 7 days from this day")}
+                hint={
+                  cycle?.start_date
+                    ? t("ഫണ്ട് ആരംഭ തീയതിയെ പിന്തുടരുന്നു (മാറ്റാൻ 'തീയതികൾ മാറ്റുക')", "Follows the fund start date (change it with 'Edit dates')")
+                    : t("സംഭാവന ആഴ്ച ഈ ദിവസം മുതൽ 7 ദിവസം", "Each contribution week runs 7 days from this day")
+                }
               >
                 <select
-                  value={form.week_start_day}
-                  disabled={!isAdmin}
+                  value={cycle?.start_date ? String(parseDay(cycle.start_date).getDay()) : form.week_start_day}
+                  disabled={!isAdmin || Boolean(cycle?.start_date)}
                   onChange={(event) => setForm((p) => ({ ...p, week_start_day: event.target.value }))}
                   className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -211,7 +216,8 @@ function SettingsPage() {
           <div>
             <p className="font-mal text-[14.5px]">{cycle?.name || "—"}</p>
             <p className="mt-1 text-[12px] text-muted-foreground">
-              {formatDate(cycle?.start_date)} → {formatDate(cycle?.proposed_close_date)}
+              {t("ആരംഭം", "Starts")} {formatDate(cycle?.start_date)} →{" "}
+              {cycle?.proposed_close_date ? formatDate(cycle.proposed_close_date) : t("അവസാന തീയതി നിശ്ചയിച്ചിട്ടില്ല", "no end date")}
             </p>
           </div>
           <StatusPill tone={cycle?.status === "active" ? "paid" : "neutral"}>
@@ -235,6 +241,14 @@ function SettingsPage() {
 
         {isAdmin && (
           <div className="mt-4 flex flex-wrap gap-2">
+            {cycle?.status === "active" && (
+              <button
+                onClick={() => setDatesOpen(true)}
+                className="flex items-center gap-1.5 rounded-full border border-border px-4 py-2 text-[13px] text-foreground/80"
+              >
+                <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.8} /> {t("തീയതികൾ മാറ്റുക", "Edit dates")}
+              </button>
+            )}
             {cycle?.status === "active" ? (
               <button
                 onClick={closeCurrent}
@@ -322,7 +336,92 @@ function SettingsPage() {
       </section>
 
       <StartCycleDialog open={cycleOpen} onOpenChange={setCycleOpen} onDone={() => fund.reload()} />
+      <CycleDatesDialog open={datesOpen} onOpenChange={setDatesOpen} cycle={cycle} onDone={() => fund.reload()} />
     </div>
+  );
+}
+
+function checkDates({ start_date, proposed_close_date }, t) {
+  if (!start_date) return t("ആരംഭ തീയതി നൽകുക", "Pick a start date");
+  if (proposed_close_date && proposed_close_date <= start_date) {
+    return t("അവസാന തീയതി ആരംഭ തീയതിക്ക് ശേഷമായിരിക്കണം", "The close date must be after the start date");
+  }
+  return null;
+}
+
+// End date is optional — empty means the cycle stays open until the admin closes it.
+function CloseDateField({ value, onChange }) {
+  const { t } = useLang();
+  return (
+    <Field label={t("അവസാനിക്കേണ്ട തീയതി (ഐച്ഛികം)", "Expected close date (optional)")}>
+      <div className="flex items-center gap-2">
+        <Input type="date" value={value} onChange={(event) => onChange(event.target.value)} />
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange("")}
+            className="shrink-0 rounded-full border border-border px-3 py-1.5 text-[12px] text-foreground/80"
+          >
+            {t("മായ്ക്കുക", "Clear")}
+          </button>
+        )}
+      </div>
+    </Field>
+  );
+}
+
+function CycleDatesDialog({ open, onOpenChange, cycle, onDone }) {
+  const { t } = useLang();
+  const [form, setForm] = useState({ start_date: "", proposed_close_date: "" });
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setForm({
+      start_date: cycle?.start_date || isoDate(new Date()),
+      proposed_close_date: cycle?.proposed_close_date || "",
+    });
+  }, [open, cycle]);
+
+  const submit = async () => {
+    const error = checkDates(form, t);
+    if (error) return toast.error(error);
+    setBusy(true);
+    try {
+      await updateCycleDates({ data: { start_date: form.start_date, proposed_close_date: form.proposed_close_date || null } });
+      toast.success(t("ഫണ്ട് തീയതികൾ പുതുക്കി", "Fund dates updated"));
+      onOpenChange(false);
+      onDone?.();
+    } catch (error) {
+      toast.error(error?.message || t("പുതുക്കാനായില്ല", "Couldn't update the dates"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="rounded-[1.4rem] border-border bg-background sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle className="font-mal text-[1.05rem] font-normal">{t("ഫണ്ട് തീയതികൾ", "Fund dates")}</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3.5">
+          <Field label={t("ഫണ്ട് ആരംഭ തീയതി", "Fund start date")}>
+            <Input type="date" value={form.start_date} onChange={(event) => setForm((p) => ({ ...p, start_date: event.target.value }))} />
+          </Field>
+          <CloseDateField value={form.proposed_close_date} onChange={(v) => setForm((p) => ({ ...p, proposed_close_date: v }))} />
+          <p className="font-mal text-[12px] leading-relaxed text-muted-foreground">
+            {t(
+              "ആരംഭ തീയതിക്ക് മുമ്പുള്ള ആഴ്ചകൾക്ക് സംഭാവന സൃഷ്ടിക്കാൻ കഴിയില്ല.",
+              "Contribution weeks can't be generated before the start date."
+            )}
+          </p>
+          <Button onClick={submit} disabled={busy} className="w-full rounded-full bg-primary py-5 text-[14px] text-primary-foreground">
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : t("സേവ് ചെയ്യുക", "Save")}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -331,19 +430,21 @@ function StartCycleDialog({ open, onOpenChange, onDone }) {
   const [form, setForm] = useState({
     name: "",
     start_date: isoDate(new Date()),
-    proposed_close_date: isoDate(addDays(new Date(), 330)),
+    proposed_close_date: "",
   });
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
     if (form.name.trim().length < 2) return toast.error(t("സൈക്കിളിന് പേര് നൽകുക", "Give the cycle a name"));
+    const error = checkDates(form, t);
+    if (error) return toast.error(error);
     setBusy(true);
     try {
       await startCycle({
         data: {
           name: form.name.trim(),
           start_date: form.start_date,
-          proposed_close_date: form.proposed_close_date,
+          proposed_close_date: form.proposed_close_date || null,
         },
       });
       toast.success(t("പുതിയ സൈക്കിൾ ആരംഭിച്ചു", "New cycle started"));
@@ -373,13 +474,7 @@ function StartCycleDialog({ open, onOpenChange, onDone }) {
           <Field label={t("ആരംഭ തീയതി", "Start date")}>
             <Input type="date" value={form.start_date} onChange={(event) => setForm((p) => ({ ...p, start_date: event.target.value }))} />
           </Field>
-          <Field label={t("അവസാനിക്കേണ്ട തീയതി", "Expected close date")}>
-            <Input
-              type="date"
-              value={form.proposed_close_date}
-              onChange={(event) => setForm((p) => ({ ...p, proposed_close_date: event.target.value }))}
-            />
-          </Field>
+          <CloseDateField value={form.proposed_close_date} onChange={(v) => setForm((p) => ({ ...p, proposed_close_date: v }))} />
           <Button onClick={submit} disabled={busy} className="w-full rounded-full bg-primary py-5 text-[14px] text-primary-foreground">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : t("ആരംഭിക്കുക", "Start")}
           </Button>

@@ -17,7 +17,7 @@ import EmptyState from "@/components/fund/EmptyState";
 import { useFund } from "@/lib/FundContext";
 import { useLang } from "@/lib/LangContext";
 import { cn } from "@/lib/utils";
-import { addDays, formatDate, formatDateTime, inr, startOfWeek } from "@/lib/format";
+import { addDays, formatDate, formatDateTime, fundWeekStart, inr } from "@/lib/format";
 
 export const Route = createFileRoute("/_authed/dashboard")({
   component: DashboardPage,
@@ -61,13 +61,13 @@ function txnDayKey(row) {
 function DashboardPage() {
   const fund = useFund();
   const { lang, t } = useLang();
-  const { settings, summary, myMember, transactions, withdrawals, weekContributions } = fund;
+  const { settings, summary, myMember, transactions, withdrawals, weekContributions, cycle } = fund;
   const [now, setNow] = useState(null);
 
   useEffect(() => setNow(new Date()), []);
 
   const locale = lang === "en" ? "en-IN" : "ml-IN";
-  const monday = startOfWeek(now || new Date(), settings?.week_start_day ?? 1);
+  const monday = fundWeekStart(now || new Date(), settings?.week_start_day ?? 1, cycle?.start_date);
   const sunday = addDays(monday, 6);
   const range = `${formatDate(monday, locale)} - ${formatDate(sunday, locale)}`;
   const paid = weekContributions.filter((c) => c.status === "paid");
@@ -75,6 +75,7 @@ function DashboardPage() {
   const weekCollected = weekContributions.reduce((sum, c) => sum + Number(c.amount_paid || 0), 0);
 
   const todayKey = localKey(now || new Date());
+  const notStarted = Boolean(now && cycle?.start_date && todayKey < cycle.start_date);
   const days = Array.from({ length: 7 }, (_, i) => {
     const date = addDays(monday, i);
     const key = localKey(date);
@@ -120,6 +121,11 @@ function DashboardPage() {
           <p className={cn("mt-1 max-w-full break-words text-[14px] leading-relaxed text-muted-foreground sm:text-[15px]", leadFont)}>
             {t("ഈ ആഴ്ചയിലെ ഫണ്ട് സംഗ്രഹം", "Here's your fund summary for this week")}
           </p>
+          {notStarted && (
+            <p className="mt-2 inline-flex rounded-full bg-primary/10 px-3 py-1 text-[13px] font-medium text-primary">
+              {t(`ഫണ്ട് ${formatDate(cycle.start_date, locale)} ന് ആരംഭിക്കും`, `Fund starts on ${formatDate(cycle.start_date, locale)}`)}
+            </p>
+          )}
         </div>
         <span className="card-soft inline-flex w-full max-w-full items-center gap-2.5 self-start rounded-xl border border-border bg-card px-4 py-2.5 text-[14px] font-medium sm:w-auto sm:max-w-none sm:shrink-0">
           <CalendarDays className="h-[18px] w-[18px] shrink-0 text-muted-foreground" strokeWidth={1.8} />

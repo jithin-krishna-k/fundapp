@@ -1,7 +1,7 @@
 import { Lock, Mail } from "lucide-react";
 import { useState } from "react";
 import { AuthLayout } from "@/components/auth/AuthLayout";
-import { AuthError, AuthLink, GoogleButton, OrDivider, SubmitButton } from "@/components/auth/parts";
+import { AuthError, AuthLink, GoogleButton, OrDivider, rememberSignupEmail, SubmitButton } from "@/components/auth/parts";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MfaFlow } from "@/components/auth/MfaFlow";
@@ -24,10 +24,12 @@ export function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState(null);
+  const [needsAccount, setNeedsAccount] = useState(false);
 
   async function submit(e) {
     e.preventDefault();
     setError("");
+    setNeedsAccount(false);
     setBusy(true);
     try {
       const result = await loginWithMfa(email, password);
@@ -39,7 +41,16 @@ export function LoginPage() {
       window.location.href = returnTo;
     } catch (err) {
       if (err?.code === "EMAIL_NOT_REGISTERED") {
-        setError(t("ഈ ഇമെയിൽ രജിസ്റ്റർ ചെയ്തിട്ടില്ല. ദയവായി ഒരു അക്കൗണ്ട് സൃഷ്ടിക്കുക.", "This email is not registered. Please create an account."));
+        rememberSignupEmail(email);
+        setNeedsAccount(true);
+        setError(
+          err.invited
+            ? t(
+                "നിങ്ങളെ ഫണ്ടിലേക്ക് ക്ഷണിച്ചിട്ടുണ്ട്. ചേരാൻ ഈ ഇമെയിൽ ഉപയോഗിച്ച് ആദ്യം ഒരു അക്കൗണ്ട് സൃഷ്ടിക്കുക (അല്ലെങ്കിൽ Google ഉപയോഗിക്കുക).",
+                "You've been invited to the fund. Create your account with this email first to join (or use Google above)."
+              )
+            : t("ഈ ഇമെയിൽ രജിസ്റ്റർ ചെയ്തിട്ടില്ല. ദയവായി ഒരു അക്കൗണ്ട് സൃഷ്ടിക്കുക.", "This email is not registered. Please create an account.")
+        );
       } else if (err?.code === "NO_PASSWORD") {
         setError(t(
           "നിങ്ങൾ മുമ്പ് Google ഉപയോഗിച്ചാണ് പ്രവേശിച്ചത്. മുകളിലുള്ള Google ബട്ടൺ ടാപ്പ് ചെയ്യുക.",
@@ -62,6 +73,15 @@ export function LoginPage() {
       <GoogleButton returnTo={returnTo} onError={setError} />
       <OrDivider />
       <AuthError>{error}</AuthError>
+      {needsAccount && (
+        <AuthLink
+          to="/register"
+          returnTo={returnTo}
+          className="mb-4 flex h-11 w-full items-center justify-center rounded-md bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/90"
+        >
+          {t("അക്കൗണ്ട് സൃഷ്ടിക്കുക", "Create your account")}
+        </AuthLink>
+      )}
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="login-email">{t("ഇമെയിൽ", "Email")}</Label>

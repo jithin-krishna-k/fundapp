@@ -1,16 +1,24 @@
 import { Lock, Mail } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { inviteDetails } from "@/lib/backend-fns";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { AuthLayout } from "@/components/auth/AuthLayout";
 import { MfaFlow } from "@/components/auth/MfaFlow";
 import { MfaScreen } from "@/components/auth/MfaParts";
-import { AuthError, AuthLink, GoogleButton, OrDivider, SubmitButton } from "@/components/auth/parts";
+import { AuthError, AuthLink, GoogleButton, OrDivider, SubmitButton, takeSignupEmail } from "@/components/auth/parts";
 import { Input } from "@/components/ui/input";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { safeReturnTo } from "@/lib/authReturnTo";
+import { loginWithMfa } from "@/lib/authMfa";
 import { useLang } from "@/lib/LangContext";
+
+const hasSession = () =>
+  base44.auth
+    .me()
+    .then((user) => !!user)
+    .catch(() => false);
 
 const isAlreadyVerified = (err) => err?.status === 400 && /already verified/i.test(err?.message ?? "");
 const isAlreadyRegistered = (err) =>
@@ -23,8 +31,24 @@ const isAlreadyRegistered = (err) =>
  */
 export function RegisterPage() {
   const { t } = useLang();
-  const returnTo = safeReturnTo();
-  const [email, setEmail] = useState("");
+  // Same default as the login page: a new member goes straight to the dashboard.
+  const rawReturnTo = safeReturnTo();
+  const returnTo = rawReturnTo === "/" ? "/dashboard" : rawReturnTo;
+  const [email, setEmail] = useState(() => (typeof window === "undefined" ? "" : takeSignupEmail()));
+  // /register?invite=<token>: the admin's personal invite link — fixes the email and the name.
+  const [invite, setInvite] = useState(null);
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get("invite");
+    if (!token) return;
+    inviteDetails({ data: { token } })
+      .then((details) => {
+        if (!details) return;
+        setInvite(details);
+        setEmail(details.email);
+        if (details.registered) setStep("already_registered");
+      })
+      .catch(() => {});
+  }, []);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -42,9 +66,11 @@ export function RegisterPage() {
     }
     setBusy(true);
     try {
-      const result = await base44.auth.register({ email, password });
+      const result = await base44.auth.register({ email, password, full_name: invite?.full_name });
       // Neon Auth signs the user in at sign-up unless "Verify email at signup" is on for the branch.
-      if (result?.signedIn) {
+      // The sign-up response doesn't always say so (no token in the body even though the session
+      // cookie was set), so ask the server before falling back to the email-code step.
+      if (result?.signedIn || (await hasSession())) {
         window.location.href = returnTo;
         return;
       }
@@ -70,7 +96,16 @@ export function RegisterPage() {
         setMfaChallenge(result);
         return;
       }
-      if (result?.access_token) base44.auth.setToken(result.access_token);
+      // Verifying the email does not start a session (no auto sign-in after verification), so
+      // without this the new member lands signed-out on the landing page. Sign in with the
+      // password they just chose; this also runs the second step if they turn MFA on later.
+      if (!result?.token) {
+        const login = await loginWithMfa(email, password);
+        if (login?.mfa_required) {
+          setMfaChallenge(login);
+          return;
+        }
+      }
       window.location.href = returnTo;
     } catch (err) {
       // Verified server-side but the answer never arrived: the code is spent and
@@ -163,6 +198,18 @@ export function RegisterPage() {
 
   return (
     <AuthLayout title={t("അക്കൗണ്ട് സൃഷ്ടിക്കുക", "Create your account")} subtitle={t("ആരംഭിക്കാൻ രജിസ്റ്റർ ചെയ്യുക", "Sign up to get started")}>
+      {invite && (
+        <div className="mb-5 rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">
+            {t(`നമസ്കാരം ${invite.full_name} 👋`, `Hi ${invite.full_name} 👋`)}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            {invite.invited_by
+              ? t(`${invite.invited_by} നിങ്ങളെ FUND ഗ്രൂപ്പിലേക്ക് ക്ഷണിച്ചു. ചേരാൻ അക്കൗണ്ട് സൃഷ്ടിക്കുക.`, `${invite.invited_by} invited you to the FUND group. Create your account to join.`)
+              : t("നിങ്ങളെ FUND ഗ്രൂപ്പിലേക്ക് ക്ഷണിച്ചു. ചേരാൻ അക്കൗണ്ട് സൃഷ്ടിക്കുക.", "You're invited to the FUND group. Create your account to join.")}
+          </p>
+        </div>
+      )}
       <GoogleButton returnTo={returnTo} onError={setError} />
       <OrDivider />
       <AuthError>{error}</AuthError>
@@ -171,8 +218,13 @@ export function RegisterPage() {
           <Label htmlFor="register-email">{t("ഇമെയിൽ", "Email")}</Label>
           <div className="relative">
             <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input id="register-email" type="email" autoComplete="email" autoFocus placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} className="h-12 pl-10" disabled={busy} required />
+            <Input id="register-email" type="email" autoComplete="email" autoFocus placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} className="h-12 pl-10" disabled={busy} readOnly={!!invite} required />
           </div>
+          {invite && (
+            <p className="text-xs text-muted-foreground">
+              {t("ക്ഷണം ഈ ഇമെയിലിനാണ്. Google ഉപയോഗിക്കുന്നെങ്കിൽ ഇതേ ഇമെയിൽ തിരഞ്ഞെടുക്കുക.", "The invite is for this email. If you use Google, pick this same address.")}
+            </p>
+          )}
         </div>
         <div className="space-y-2">
           <Label htmlFor="register-password">{t("പാസ്‌വേഡ്", "Password")}</Label>

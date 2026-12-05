@@ -1,7 +1,7 @@
 ﻿import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { Check, Loader2, ShieldCheck, ShieldOff, UserMinus, UserPlus, Users, X } from "lucide-react";
+import { Check, Loader2, Share2, ShieldCheck, ShieldOff, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,8 @@ import Field from "@/components/fund/Field";
 import { useFund } from "@/lib/FundContext";
 import { formatDate, inr, isoDate } from "@/lib/format";
 import { loanSummary } from "@/lib/finance";
-import { inviteMember, recordHandover, removeMember, setMemberRole, voteMembership } from "@/lib/server-fns";
+import InviteShareDialog from "@/components/fund/InviteShareDialog";
+import { adminActivateMember, inviteMember, recordHandover, removeMember, setMemberRole, voteMembership } from "@/lib/server-fns";
 import { useLang } from "@/lib/LangContext";
 
 export const Route = createFileRoute("/_authed/members")({
@@ -35,6 +36,7 @@ function MembersPage() {
   const [handoverOpen, setHandoverOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [roleTarget, setRoleTarget] = useState(null);
+  const [share, setShare] = useState(null); // { invite } right after inviting, or { memberId }
 
   const active = members.filter((m) => m.status === "active");
   const pending = members.filter((m) => m.status === "pending");
@@ -78,7 +80,14 @@ function MembersPage() {
       />
 
       {pending.length > 0 && (
-        <MembershipRequests requests={pending} voters={active} me={myMember} onDone={() => fund.reload()} />
+        <MembershipRequests
+          requests={pending}
+          voters={active}
+          me={myMember}
+          isAdmin={isAdmin}
+          onShare={(member) => setShare({ memberId: member.id })}
+          onDone={() => fund.reload()}
+        />
       )}
 
       <section>
@@ -159,33 +168,55 @@ function MembersPage() {
                     </div>
                   )}
 
+                  {isAdmin && !isMe && !member.user_id && (
+                    <div className="mt-4 flex flex-col gap-2 rounded-xl border border-dashed border-amber-400/60 bg-amber-50/60 px-3.5 py-3 dark:bg-amber-500/10 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="text-[12.5px] text-amber-800 dark:text-amber-300">
+                        {t("ഇതുവരെ അക്കൗണ്ട് സൃഷ്ടിച്ചിട്ടില്ല", "Hasn't created their account yet")}
+                      </p>
+                      <button
+                        onClick={() => setShare({ memberId: member.id })}
+                        className="flex items-center justify-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-[12.5px] text-primary-foreground"
+                      >
+                        <Share2 className="h-3.5 w-3.5" strokeWidth={1.8} /> {t("ക്ഷണ ലിങ്ക് അയയ്ക്കുക", "Share invite link")}
+                      </button>
+                    </div>
+                  )}
+
                   {isAdmin && !isMe && <div aria-hidden="true" className="min-h-[1rem] flex-1" />}
                   {isAdmin && !isMe && (
-                    <div className="flex flex-col gap-2 border-t border-border/70 pt-4 sm:flex-row sm:flex-wrap">
+                    <div className="flex flex-col gap-2 border-t border-border/70 pt-4 sm:flex-row sm:flex-wrap sm:items-center">
                       {member.fund_role === "super_admin" ? (
-                        <button
-                          onClick={() => changeRole(member, "member")}
-                          className="flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-3.5 py-2 text-[12.5px] text-foreground/80 transition-colors hover:bg-secondary sm:w-auto"
-                        >
-                          <ShieldOff className="h-3.5 w-3.5" strokeWidth={1.8} />
-                          {t("അഡ്‌മിൻ നീക്കം ചെയ്യുക", "Remove admin")}
-                        </button>
+                        // An admin must be demoted before they can be removed — one action at a time.
+                        <>
+                          <button
+                            onClick={() => changeRole(member, "member")}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-3.5 py-2 text-[12.5px] text-foreground/80 transition-colors hover:bg-secondary sm:w-auto"
+                          >
+                            <ShieldOff className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            {t("അഡ്‌മിൻ പദവി നീക്കുക", "Remove admin role")}
+                          </button>
+                          <p className="text-[12px] text-muted-foreground">
+                            {t("ഗ്രൂപ്പിൽ നിന്ന് നീക്കാൻ ആദ്യം അഡ്‌മിൻ പദവി നീക്കുക", "To remove from the group, remove the admin role first")}
+                          </p>
+                        </>
                       ) : (
-                        <button
-                          onClick={() => changeRole(member, "super_admin")}
-                          className="flex w-full items-center justify-center gap-1.5 rounded-full border border-primary/30 bg-primary/5 px-3.5 py-2 text-[12.5px] text-primary transition-colors hover:bg-primary/10 sm:w-auto"
-                        >
-                          <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
-                          {t("അഡ്‌മിൻ ആക്കുക", "Make admin")}
-                        </button>
+                        <>
+                          <button
+                            onClick={() => changeRole(member, "super_admin")}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-full border border-primary/30 bg-primary/5 px-3.5 py-2 text-[12.5px] text-primary transition-colors hover:bg-primary/10 sm:w-auto"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            {t("അഡ്‌മിൻ ആക്കുക", "Make admin")}
+                          </button>
+                          <button
+                            onClick={() => setRemoveTarget(member)}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-full border border-destructive/25 px-3.5 py-2 text-[12.5px] text-destructive transition-colors hover:bg-destructive/10 sm:ml-auto sm:w-auto"
+                          >
+                            <UserMinus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                            {t("അംഗത്തെ നീക്കം ചെയ്യുക", "Remove member")}
+                          </button>
+                        </>
                       )}
-                      <button
-                        onClick={() => setRemoveTarget(member)}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-full border border-destructive/25 px-3.5 py-2 text-[12.5px] text-destructive transition-colors hover:bg-destructive/10 sm:ml-auto sm:w-auto"
-                      >
-                        <UserMinus className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        {t("അംഗത്തെ നീക്കം ചെയ്യുക", "Remove member")}
-                      </button>
                     </div>
                   )}
                 </article>
@@ -195,7 +226,19 @@ function MembersPage() {
         )}
       </section>
 
-      <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} members={members} onDone={() => fund.reload()} />
+      <InviteDialog
+        open={inviteOpen}
+        onOpenChange={setInviteOpen}
+        members={members}
+        onInvited={(invite) => setShare({ invite })}
+        onDone={() => fund.reload()}
+      />
+      <InviteShareDialog
+        open={!!share}
+        onOpenChange={(next) => !next && setShare(null)}
+        invite={share?.invite}
+        memberId={share?.memberId}
+      />
       <HandoverDialog
         open={handoverOpen}
         onOpenChange={setHandoverOpen}
@@ -219,7 +262,7 @@ function MembersPage() {
   );
 }
 
-function InviteDialog({ open, onOpenChange, members = [], onDone }) {
+function InviteDialog({ open, onOpenChange, members = [], onInvited, onDone }) {
   const { t } = useLang();
   const [form, setForm] = useState({ email: "", full_name: "" });
   const [busy, setBusy] = useState(false);
@@ -235,10 +278,11 @@ function InviteDialog({ open, onOpenChange, members = [], onDone }) {
     setBusy(true);
     try {
       await base44.users.inviteUser(email, "user");
-      await inviteMember({ data: { email, full_name: name } });
-      toast.success(t("ക്ഷണം അയച്ചു — എല്ലാ അംഗങ്ങളോടും അംഗീകാരം ചോദിക്കും", "Invite sent — every member will be asked to approve"));
+      const result = await inviteMember({ data: { email, full_name: name } });
+      toast.success(t("ക്ഷണം സൃഷ്ടിച്ചു — ലിങ്ക് അവർക്ക് അയയ്ക്കുക", "Invite created — now send them the link"));
       setForm({ email: "", full_name: "" });
       onOpenChange(false);
+      if (result?.invite_token) onInvited?.({ token: result.invite_token, email, full_name: name });
       onDone?.();
     } catch (error) {
       toast.error(error?.message || t("ക്ഷണം അയയ്ക്കാനായില്ല", "Couldn't send the invite"));
@@ -457,11 +501,31 @@ function HandoverDialog({ open, onOpenChange, members, cashBalance, onDone }) {
   );
 }
 
-function MembershipRequests({ requests, voters, me, onDone }) {
+function MembershipRequests({ requests, voters, me, isAdmin, onShare, onDone }) {
   const { t, lang } = useLang();
   const [busy, setBusy] = useState(null);
   const voterIds = new Set(voters.map((m) => m.id));
   const canVote = me?.status === "active";
+
+  const activateNow = async (member) => {
+    const ok = window.confirm(
+      t(
+        `${member.full_name} നെ വോട്ടെടുപ്പില്ലാതെ നേരിട്ട് അംഗമാക്കണോ? ഇത് ഓഡിറ്റ് ലോഗിൽ രേഖപ്പെടുത്തും, എല്ലാ അംഗങ്ങളെയും അറിയിക്കും.`,
+        `Activate ${member.full_name} now without waiting for the vote? This is recorded in the audit log and all members are notified.`
+      )
+    );
+    if (!ok) return;
+    setBusy(member.id + "activate");
+    try {
+      await adminActivateMember({ data: { member_id: member.id } });
+      toast.success(t("അംഗത്തെ സജീവമാക്കി", "Member activated"));
+      onDone?.();
+    } catch (error) {
+      toast.error(error?.message || t("പ്രവർത്തനം പരാജയപ്പെട്ടു", "Action failed"));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const vote = async (member, decision) => {
     setBusy(member.id + decision);
@@ -538,9 +602,9 @@ function MembershipRequests({ requests, voters, me, onDone }) {
                 )}
               </div>
 
-              {canVote && (
+              {(canVote || isAdmin) && (
                 <div className="mt-4 flex flex-col gap-2 border-t border-border/70 pt-4 sm:flex-row sm:flex-wrap sm:items-center">
-                  {mine ? (
+                  {!canVote ? null : mine ? (
                     <span className="text-[13px] text-muted-foreground">{t("നിങ്ങൾ അംഗീകരിച്ചു ✓", "You approved ✓")}</span>
                   ) : (
                     <>
@@ -561,6 +625,25 @@ function MembershipRequests({ requests, voters, me, onDone }) {
                         {t("നിരസിക്കുക", "Reject")}
                       </button>
                     </>
+                  )}
+                  {isAdmin && !member.user_id && (
+                    <button
+                      onClick={() => onShare?.(member)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-full border border-border px-4 py-2 text-[13px] text-foreground/80 hover:bg-secondary sm:w-auto"
+                    >
+                      <Share2 className="h-3.5 w-3.5" strokeWidth={1.8} /> {t("ക്ഷണ ലിങ്ക്", "Invite link")}
+                    </button>
+                  )}
+                  {isAdmin && (
+                    <button
+                      onClick={() => activateNow(member)}
+                      disabled={!!busy}
+                      title={t("അഡ്മിൻ മാത്രം — വോട്ടെടുപ്പ് ഒഴിവാക്കുന്നു", "Admin only — skips the vote")}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-4 py-2 text-[13px] font-medium text-primary transition-colors hover:bg-primary/15 disabled:opacity-60 sm:ml-auto sm:w-auto"
+                    >
+                      {busy === member.id + "activate" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} />}
+                      {t("നേരിട്ട് സജീവമാക്കുക (അഡ്മിൻ)", "Activate now (admin)")}
+                    </button>
                   )}
                 </div>
               )}

@@ -66,7 +66,36 @@ export const loginEmailStatus = createServerFn({ method: "POST" })
          FROM neon_auth."user" u WHERE lower(u.email) = $1 LIMIT 1`,
       [email],
     );
-    return { registered: rows.length > 0, hasPassword: !!rows[0]?.has_password };
+    // An admin invite creates a Member record but no login account; tell the login page so it can
+    // send the invitee to sign-up instead of a bare "not registered".
+    let invited = false;
+    if (!rows.length) {
+      const { rows: m } = await query(
+        `SELECT 1 FROM app_records WHERE entity = 'Member' AND lower(data->>'user_email') = $1
+           AND data->>'status' IN ('active', 'pending') LIMIT 1`,
+        [email],
+      );
+      invited = m.length > 0;
+    }
+    return { registered: rows.length > 0, hasPassword: !!rows[0]?.has_password, invited };
+  });
+
+// Public: what the sign-up page shows for /register?invite=<token>. The token is a 64-char random
+// value stored on the Member, so only the person holding the link learns the invited email/name.
+export const inviteDetails = createServerFn({ method: "POST" })
+  .validator(pass)
+  .handler(async ({ data }) => {
+    const token = String(data?.token || "");
+    if (!/^[a-f0-9]{64}$/.test(token)) return null;
+    const { rows } = await query(
+      `SELECT data->>'user_email' AS email, data->>'full_name' AS full_name, data->>'requested_by' AS invited_by
+         FROM app_records WHERE entity = 'Member' AND data->>'invite_token' = $1
+          AND data->>'status' IN ('active', 'pending') LIMIT 1`,
+      [token],
+    );
+    if (!rows[0]) return null;
+    const { rows: acct } = await query(`SELECT 1 FROM neon_auth."user" WHERE lower(email) = lower($1) LIMIT 1`, [rows[0].email]);
+    return { ...rows[0], registered: acct.length > 0 };
   });
 
 /* ── preferences (stored in Neon, per user) ── */

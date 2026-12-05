@@ -42,7 +42,7 @@ export default function ActivityFeed({ items }) {
               <div className="min-w-0 flex-1">
                 <p className={cn("break-words text-[14px] font-medium sm:text-[14.5px]", leadFont)}>{item.title}</p>
                 <p className="mt-0.5 break-words text-[13px] text-muted-foreground">
-                  {item.meta} A� {item.when}
+                  {item.meta} · {item.when}
                 </p>
               </div>
               <p className={cn("tnum shrink-0 pt-0.5 text-[14px] font-semibold sm:pt-0 sm:text-[15px]", type.amount)}>{inr(item.amount)}</p>
