@@ -77,7 +77,18 @@ export const base44 = {
       // the /api/auth proxy, which swaps it for the session cookie (and strips it from the URL).
       // Without this, authMe() sees no cookie and the Google sign-in looks like it did nothing.
       if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("neon_auth_session_verifier")) {
-        await authClient.getSession().catch(() => {});
+        let exchange;
+        try {
+          exchange = await authClient.getSession();
+        } catch (err) {
+          exchange = { error: { code: "exchange_request_failed", message: err?.message } };
+        }
+        const user = await call(authMe);
+        if (user) return user;
+        // The swap failed (or its cookie never arrived): show why on /login instead of a silent bounce.
+        const code = exchange?.error?.code || exchange?.error?.message || (exchange?.data?.user ? "session_cookie_not_saved" : "no_session_after_google");
+        window.location.replace(`/login?error=${encodeURIComponent(String(code).slice(0, 80))}`);
+        return new Promise(() => {}); // page is navigating away
       }
       return call(authMe);
     },
