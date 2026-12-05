@@ -26,7 +26,7 @@ export function sanitizeReturnTo(raw) {
     if (url.origin !== window.location.origin) return "/";
     // Bootstrap params must never ride through a login round-trip and get
     // persisted into the fresh session. App-flow params (e.g. the consent ctx) stay.
-    for (const p of ["access_token", "clear_access_token", "app_id", "app_base_url", "functions_version", "from_url", "returnTo"]) {
+    for (const p of ["access_token", "clear_access_token", "app_id", "app_base_url", "functions_version", "from_url", "returnTo", "neon_auth_session_verifier"]) {
       url.searchParams.delete(p);
     }
     if (AUTH_PAGES.has(url.pathname.replace(/\/+$/, "") || "/")) return "/";
