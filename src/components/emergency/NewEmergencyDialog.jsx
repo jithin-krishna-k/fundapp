@@ -111,8 +111,8 @@ export default function NewEmergencyDialog({ open, onOpenChange, onDone }) {
 
           <p className={lang === "en" ? "px-3 py-2.5 text-[12.5px] leading-relaxed text-primary/90" : "px-3 py-2.5 font-mal text-[12.5px] leading-relaxed text-primary/90"}>
             {t(
-              "നിയമം 2 — അടിയന്തിര സാഹചര്യങ്ങൾക്ക് മുൻഗണന നൽകും. എല്ലാ അംഗങ്ങളുടെയും തീരുമാനം ആവശ്യമാണ്.",
-              "Rule 2 — emergencies get priority. Every member's decision is required."
+              "നിയമം 3(c) — അടിയന്തിര സാഹചര്യങ്ങൾക്ക് മുൻഗണന നൽകും. എല്ലാ അംഗങ്ങളുടെയും തീരുമാനം ആവശ്യമാണ്.",
+              "Rule 3(c) — emergencies get priority. Every member's decision is required."
             )}
           </p>
 

@@ -14,7 +14,7 @@ const READ_OPS = new Set(["list", "filter", "get", "count"]);
 // the checked handlers in server-fns.js.
 const CLIENT_WRITABLE = new Set(["Notification"]);
 // Never written from the browser, not even by admins: membership changes go through the
-// server actions in server-fns.js (invite, vote, role change, remove), which enforce rule 9.
+// server actions in server-fns.js (invite, vote, role change, remove), which enforce rule 1(d).
 const SERVER_ONLY = new Set(["Member"]);
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });

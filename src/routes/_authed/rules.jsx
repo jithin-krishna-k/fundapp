@@ -15,6 +15,15 @@ import { formatDate } from "@/lib/format";
 import { proposeRuleChange, voteRuleChange } from "@/lib/server-fns";
 import { useLang } from "@/lib/LangContext";
 
+// Section headings of the rules document.
+const SECTION = {
+  1: { ml: "പൊതുനിയമങ്ങൾ", en: "General rules" },
+  2: { ml: "പ്രതിവാര വിഹിതം", en: "Weekly contribution" },
+  3: { ml: "വായ്പ", en: "Loans" },
+  4: { ml: "പലിശ, തിരിച്ചടവ്, പിഴ", en: "Interest, repayment & fines" },
+  5: { ml: "വർഷാവസാന സെറ്റിൽമെന്റ്", en: "Year-end settlement" },
+};
+
 export const Route = createFileRoute("/_authed/rules")({
   component: RulesPage,
 });
@@ -31,6 +40,8 @@ function RulesPage() {
   const openProposals = proposals.filter((p) => p.status === "open");
   const closedProposals = proposals.filter((p) => p.status !== "open");
   const activeCount = members.filter((m) => m.status === "active").length;
+  // Rules carry the document's code ("1(a)" … "5(d)"); `number` is only their order and id.
+  const codeOf = (n) => rules.find((r) => Number(r.number) === Number(n))?.code || n;
 
   const vote = async (id, decision) => {
     setBusy(id + decision);
@@ -52,7 +63,7 @@ function RulesPage() {
       <PageHeader
         ml="ഫണ്ട് നിയമങ്ങൾ ⚖️"
         en="Fund rules"
-        description={t("നിയമങ്ങൾ മാറ്റുന്നത് എല്ലാ അംഗങ്ങളുടെയും അറിവോടെ മാത്രം (നിയമം 11). ഏതൊരു മാറ്റത്തിനും എല്ലാവരുടെയും അനുമതി ആവശ്യമാണ്.", "Rules change only with every member's knowledge (rule 11). Any change needs everyone's approval.")}
+        description={t("നിയമങ്ങൾ മാറ്റുന്നത് എല്ലാ അംഗങ്ങളുടെയും അറിവോടെ മാത്രം (നിയമം 1(g)). ഏതൊരു മാറ്റത്തിനും എല്ലാവരുടെയും അനുമതി ആവശ്യമാണ്.", "Rules change only with every member's knowledge (rule 1(g)). Any change needs everyone's approval.")}
         action={
           <button
             onClick={() => setOpen(true)}
@@ -74,7 +85,7 @@ function RulesPage() {
               return (
                 <article key={proposal.id} className="rounded-[1.3rem] border border-primary/20 bg-primary/[0.04] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-mal text-[14px]">{t("നിയമം", "Rule")} {proposal.rule_number}</p>
+                    <p className="font-mal text-[14px]">{t("നിയമം", "Rule")} {codeOf(proposal.rule_number)}</p>
                     <span className="font-mal text-[12.5px] text-muted-foreground">
                       {approvals}/{required} {t("അനുമതി", "approvals")} · {proposal.proposed_by}
                     </span>
@@ -126,10 +137,10 @@ function RulesPage() {
             {activeRules.map((rule) => (
               <article key={rule.id} className="rounded-[1.2rem] border border-border bg-card p-4">
                 <div className="flex items-center gap-2">
-                  <span className="grid h-6 w-6 place-items-center rounded-full bg-primary/10 text-[12.5px] text-primary">
-                    {rule.number}
+                  <span className="grid h-6 min-w-6 place-items-center rounded-full bg-primary/10 px-2 text-[12.5px] text-primary">
+                    {rule.code || rule.number}
                   </span>
-                  <span className="text-[12.5px] font-medium text-muted-foreground">{t("നിയമം", "Rule")} {rule.number}</span>
+                  <span className="text-[12.5px] font-medium text-muted-foreground">{t(SECTION[rule.section]?.ml || "നിയമം", SECTION[rule.section]?.en || "Rule")}</span>
                 </div>
                 <p className="mt-2.5 text-[15px] leading-relaxed">{t(rule.text_ml, rule.text_en)}</p>
               </article>
@@ -145,7 +156,7 @@ function RulesPage() {
             {closedProposals.map((proposal) => (
               <div key={proposal.id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-card px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <p className="font-mal text-[13.5px]">{t("നിയമം", "Rule")} {proposal.rule_number}</p>
+                  <p className="font-mal text-[13.5px]">{t("നിയമം", "Rule")} {codeOf(proposal.rule_number)}</p>
                   <p className="mt-0.5 truncate font-mal text-[12px] text-muted-foreground">{proposal.proposed_text}</p>
                 </div>
                 <StatusPill tone={proposal.status === "approved" ? "paid" : "overdue"}>
@@ -167,7 +178,7 @@ function RulesPage() {
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <History className="h-3.5 w-3.5" strokeWidth={1.8} />
                   <p className="font-mal text-[13px]">
-                    {t("നിയമം", "Rule")} {rule.number} · {t("പതിപ്പ്", "version")} {rule.version}
+                    {t("നിയമം", "Rule")} {rule.code || rule.number} · {t("പതിപ്പ്", "version")} {rule.version}
                   </p>
                 </div>
                 <p className="mt-1.5 font-mal text-[13px] leading-relaxed text-muted-foreground">{rule.text_ml}</p>
@@ -223,7 +234,7 @@ function ProposeDialog({ open, onOpenChange, rules, onDone }) {
             >
               {rules.map((rule) => (
                 <option key={rule.id} value={rule.number}>
-                  {t("നിയമം", "Rule")} {rule.number}
+                  {t("നിയമം", "Rule")} {rule.code || rule.number}
                 </option>
               ))}
             </select>

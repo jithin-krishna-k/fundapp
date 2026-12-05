@@ -58,8 +58,8 @@ function ExpensesPage() {
         ml="ഫണ്ട് ചെലവുകൾ"
         en="Fund expenses"
         description={t(
-          "സ്റ്റേഷനറി തുടങ്ങിയ ചെലവുകൾ ഫണ്ടിൽ നിന്നാണ് കണ്ടെത്തേണ്ടത് (നിയമം 14). അനുമതി ലഭിച്ച ചെലവുകൾ ബാലൻസിൽ നിന്ന് കുറയ്ക്കും.",
-          "Costs like stationery are met from the fund (rule 14). Approved expenses are deducted from the balance."
+          "സ്റ്റേഷനറി തുടങ്ങിയ ചെലവുകൾ ഫണ്ടിൽ നിന്നാണ് കണ്ടെത്തേണ്ടത് (നിയമം 1(h)). അനുമതി ലഭിച്ച ചെലവുകൾ ബാലൻസിൽ നിന്ന് കുറയ്ക്കും.",
+          "Costs like stationery are met from the fund (rule 1(h)). Approved expenses are deducted from the balance."
         )}
         action={
           isHandler ? (

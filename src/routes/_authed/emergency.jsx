@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Check, ExternalLink, Siren, X } from "lucide-react";
 import PageHeader from "@/components/fund/PageHeader";
@@ -110,6 +110,11 @@ function EmergencyPage() {
                   <span className="font-mal text-[12.5px] text-muted-foreground">
                     {approvals}/{required} {t("അനുമതി", "approvals")}
                   </span>
+                  {item.withdrawal_id && (
+                    <Link to="/request-fund" className="text-[12.5px] text-primary hover:underline">
+                      {t("മുൻഗണനാ വായ്പയായി — ഫണ്ട് അഭ്യർത്ഥന പേജിൽ", "Now a priority loan — see Request Fund")}
+                    </Link>
+                  )}
                   {item.document_url && (
                     <button
                       onClick={() => openPrivate(item.document_url)}

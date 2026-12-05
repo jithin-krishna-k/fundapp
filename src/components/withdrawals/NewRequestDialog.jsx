@@ -9,9 +9,18 @@ import Field from "@/components/fund/Field";
 import { createWithdrawal } from "@/lib/server-fns";
 import { inr, isoDate, addDays } from "@/lib/format";
 import { useLang } from "@/lib/LangContext";
+import { useFund } from "@/lib/FundContext";
+import { ruleSetting } from "@/lib/finance";
 
 export default function NewRequestDialog({ open, onOpenChange, availableBalance, onDone }) {
   const { lang, t } = useLang();
+  const { settings } = useFund();
+  const capPct = ruleSetting(settings, "loan_max_pool_percent");
+  const maxAmount = Math.floor((Math.max(0, availableBalance || 0) * capPct) / 100);
+  const maxDays = ruleSetting(settings, "loan_max_days");
+  const lastDate = isoDate(addDays(new Date(), maxDays));
+  const weekPct = ruleSetting(settings, "loan_interest_week_percent");
+  const monthPct = ruleSetting(settings, "loan_interest_month_percent");
   const [form, setForm] = useState({
     amount: "",
     purpose: "",
@@ -25,6 +34,12 @@ export default function NewRequestDialog({ open, onOpenChange, availableBalance,
   const submit = async () => {
     const amount = Number(form.amount);
     if (!amount || amount <= 0) return toast.error(t("തുക നൽകുക", "Enter an amount"));
+    if (amount > maxAmount) {
+      return toast.error(t(`നിയമം 3(b): പരമാവധി ${inr(maxAmount)} (പൂളിന്റെ ${capPct}%)`, `Rule 3(b): at most ${inr(maxAmount)} (${capPct}% of the pool)`));
+    }
+    if (form.expected_repayment_date > lastDate) {
+      return toast.error(t(`നിയമം 4(c): ${maxDays} ദിവസത്തിനകം തിരിച്ചടയ്ക്കണം`, `Rule 4(c): repay within ${maxDays} days`));
+    }
     if (!form.purpose.trim()) return toast.error(t("ഉദ്ദേശം നൽകുക", "Enter the purpose"));
     setBusy(true);
     try {
@@ -65,14 +80,20 @@ export default function NewRequestDialog({ open, onOpenChange, availableBalance,
             <span className="tnum text-[14.5px] font-medium">{inr(availableBalance)}</span>
           </div>
 
-          <Field label={t("ആവശ്യമായ തുക (₹)", "Amount needed (₹)")}>
-            <Input type="number" min="1" value={form.amount} onChange={set("amount")} placeholder="10000" />
+          <Field
+            label={t("ആവശ്യമായ തുക (₹)", "Amount needed (₹)")}
+            hint={t(`പരമാവധി ${inr(maxAmount)} — പൂളിന്റെ ${capPct}% (നിയമം 3(b))`, `Up to ${inr(maxAmount)} — ${capPct}% of the pool (rule 3(b))`)}
+          >
+            <Input type="number" min="1" max={maxAmount} value={form.amount} onChange={set("amount")} placeholder={String(maxAmount || 1000)} />
           </Field>
           <Field label={t("ഉദ്ദേശം", "Purpose")}>
             <Input value={form.purpose} onChange={set("purpose")} placeholder={t("ഉദാ: വീട്ടിലെ അറ്റകുറ്റപ്പണി", "e.g. home repairs")} />
           </Field>
-          <Field label={t("തിരിച്ചടയ്ക്കാൻ ഉദ്ദേശിക്കുന്ന തീയതി", "Expected repayment date")}>
-            <Input type="date" value={form.expected_repayment_date} onChange={set("expected_repayment_date")} />
+          <Field
+            label={t("തിരിച്ചടയ്ക്കാൻ ഉദ്ദേശിക്കുന്ന തീയതി", "Expected repayment date")}
+            hint={t(`${maxDays} ദിവസത്തിനകം (നിയമം 4(c))`, `Within ${maxDays} days (rule 4(c))`)}
+          >
+            <Input type="date" min={isoDate(new Date())} max={lastDate} value={form.expected_repayment_date} onChange={set("expected_repayment_date")} />
           </Field>
           <Field label={t("കൂടുതൽ വിവരങ്ങൾ", "More details")} hint={t("ഓപ്ഷണൽ", "Optional")}>
             <Textarea rows={3} value={form.explanation} onChange={set("explanation")} />
@@ -80,8 +101,8 @@ export default function NewRequestDialog({ open, onOpenChange, availableBalance,
 
           <p className={lang === "en" ? "px-3 py-2.5 text-[12.5px] leading-relaxed text-primary/90" : "px-3 py-2.5 font-mal text-[12.5px] leading-relaxed text-primary/90"}>
             {t(
-              "നിയമം 5 — അതേ ആഴ്ചയിൽ തിരിച്ചടച്ചാൽ പലിശയില്ല. രണ്ടാമത്തെ ആഴ്ച മുതൽ പലിശ ബാധകമാകും.",
-              "Rule 5 — no interest if repaid in the same week. Interest applies from the second week."
+              `നിയമം 4(a) — 7 ദിവസത്തിനകം തിരിച്ചടച്ചാൽ ${weekPct}% പലിശ. രണ്ടാമത്തെ ആഴ്ച മുതൽ പ്രതിമാസം ${monthPct}%. വായ്പയുള്ളപ്പോഴും ആഴ്ച വിഹിതം അടയ്ക്കണം (4(b)).`,
+              `Rule 4(a) — ${weekPct}% interest if repaid within 7 days; from the second week, ${monthPct}% per month. Your weekly contribution continues while the loan is open (4(b)).`
             )}
           </p>
 

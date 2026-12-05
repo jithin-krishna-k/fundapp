@@ -94,7 +94,7 @@ export function buildReports(fund) {
           "Weekly contribution",
           c.week_start,
           inr(Number(c.amount_due) - Number(c.amount_paid || 0)),
-          inr(lateInterest(c, settings).interest),
+          inr(lateInterest(c, settings).fineDue),
         ]),
       ...withdrawals
         .filter((w) => ["approved", "disbursed"].includes(w.status))

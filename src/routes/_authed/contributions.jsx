@@ -14,7 +14,7 @@ import { useFund } from "@/lib/FundContext";
 import { useLang } from "@/lib/LangContext";
 import { cn } from "@/lib/utils";
 import { addDays, formatDate, inr, isoDate } from "@/lib/format";
-import { lateInterest } from "@/lib/finance";
+import { dueMoment, lateInterest, weekDueDate } from "@/lib/finance";
 import { generateWeek, sendContributionReminders } from "@/lib/server-fns";
 
 export const Route = createFileRoute("/_authed/contributions")({
@@ -95,7 +95,8 @@ function ContributionsPage() {
 
   const statusFor = (row) => {
     if (row.status === "paid") return "paid";
-    if (row.due_date && new Date(row.due_date) < new Date()) return "overdue";
+    // 2(a): due before 9:00 PM on the week's Sunday.
+    if (row.due_date && dueMoment(row.due_date, settings) < new Date()) return "overdue";
     return row.status === "partial" ? "partial" : "pending";
   };
 
@@ -148,6 +149,12 @@ function ContributionsPage() {
             <p className={cn("mt-0.5 text-[11.5px] uppercase tracking-[0.16em] text-muted-foreground", lang === "en" ? "" : "font-mal")}>
               {t("വരവ് ആഴ്ച", "Contribution week")}
             </p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              {t(
+                `അവസാന സമയം: ${formatDate(weekDueDate(weekStart, settings), lang === "en" ? "en-IN" : "ml-IN")} (ഞായർ) രാത്രി 9 മണി`,
+                `Due by Sun ${formatDate(weekDueDate(weekStart, settings), "en-IN")}, 9:00 PM`
+              )}
+            </p>
           </div>
           <button onClick={() => shift(7)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border text-muted-foreground">
             <ChevronRight className="h-4 w-4" />
@@ -193,7 +200,7 @@ function ContributionsPage() {
           <div className="overflow-hidden rounded-[1.2rem] border border-border bg-card">
             {rows.map((row, index) => {
               const status = statusFor(row);
-              const late = lateInterest({ ...row, status }, settings);
+              const late = lateInterest(row, settings);
               const isMine = row.member_email === myMember?.user_email;
               return (
                 <div
@@ -210,7 +217,7 @@ function ContributionsPage() {
                     <p className="mt-1 break-words text-[12px] text-muted-foreground">
                       {inr(row.amount_paid || 0)} / {inr(row.amount_due)}
                       {row.paid_date ? ` · ${formatDate(row.paid_date, lang === "en" ? "en-IN" : "ml-IN")}` : ""}
-                      {late.interest > 0 ? ` · ${t("പലിശ", "Interest")} ${inr(late.interest)}` : ""}
+                      {late.fineDue > 0 ? ` · ${t("പിഴ", "Fine")} ${inr(late.fineDue)}` : late.fine > 0 ? ` · ${t("പിഴ അടച്ചു", "Fine paid")} ${inr(late.fine)}` : ""}
                     </p>
                     {paidTill.get(row.member_id) > row.week_end && (
                       <p className="mt-0.5 text-[11.5px] text-primary">

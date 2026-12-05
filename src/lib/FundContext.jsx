@@ -19,7 +19,7 @@ export function FundProvider({ children }) {
     if (!user?.email) return;
     try {
       const boot = await ensureMember();
-      const [membersRes, contribRes, txnRes, wdRes, emRes, exRes, distRes, notifRes, handRes, rulesRes, propRes] =
+      const [membersRes, contribRes, txnRes, wdRes, emRes, exRes, distRes, notifRes, handRes, rulesRes, propRes, settleRes] =
         await Promise.all([
           base44.entities.Member.list({ sort: "full_name", limit: 300 }),
           base44.entities.Contribution.list({ sort: "-week_start", limit: 1000 }),
@@ -32,6 +32,7 @@ export function FundProvider({ children }) {
           base44.entities.CashHandover.list({ sort: "-created_date", limit: 100 }),
           base44.entities.FundRule.list({ sort: "number", limit: 200 }),
           base44.entities.RuleProposal.list({ sort: "-created_date", limit: 100 }),
+          base44.entities.CycleSettlement.list({ sort: "-created_date", limit: 500 }),
         ]);
 
       const members = asArray(membersRes).filter((m) => !isDeveloperEmail(m.user_email));
@@ -97,6 +98,7 @@ export function FundProvider({ children }) {
         handovers: asArray(handRes),
         rules: asArray(rulesRes),
         proposals: asArray(propRes),
+        settlements: asArray(settleRes),
         weekStart,
         weekContributions,
         summary: {

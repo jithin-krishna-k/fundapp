@@ -13,7 +13,7 @@ export default function PendingAccess({ member }) {
   const fund = useFund();
   const removed = member?.status === "inactive" || member?.status === "removed";
   const declined = removed && member?.join_result === "declined";
-  // Rule 9 progress: how many active members have approved this request so far.
+  // Rule 1(d) progress: how many active members have approved this request so far.
   const voters = (fund?.members || []).filter((m) => m.status === "active");
   const voterIds = new Set(voters.map((m) => m.id));
   const approvals = (member?.join_votes || []).filter((v) => v.decision === "approve" && voterIds.has(v.member_id)).length;
@@ -38,8 +38,8 @@ export default function PendingAccess({ member }) {
         <p className="mt-3 text-[14.5px] leading-relaxed text-muted-foreground font-mal text-[14.5px] leading-relaxed">
           {declined
             ? t(
-                "ഗ്രൂപ്പിലെ ഒരു അംഗം നിങ്ങളുടെ അഭ്യർത്ഥന നിരസിച്ചു (നിയമം 9). വിവരങ്ങൾക്ക് ഗ്രൂപ്പ് അഡ്മിനെ സമീപിക്കുക.",
-                "A member of the group declined your request (rule 9). Contact the group admin for details."
+                "ഗ്രൂപ്പിലെ ഒരു അംഗം നിങ്ങളുടെ അഭ്യർത്ഥന നിരസിച്ചു (നിയമം 1(d)). വിവരങ്ങൾക്ക് ഗ്രൂപ്പ് അഡ്മിനെ സമീപിക്കുക.",
+                "A member of the group declined your request (rule 1(d)). Contact the group admin for details."
               )
             : removed
             ? t(
@@ -47,8 +47,8 @@ export default function PendingAccess({ member }) {
                 "The super admin removed you from this fund group. Contact the group admin if you wish to rejoin."
               )
             : t(
-                "നിയമം 9 അനുസരിച്ച് പുതിയ അംഗത്തെ ഉൾപ്പെടുത്താൻ എല്ലാ ഗ്രൂപ്പംഗങ്ങളുടെയും അനുവാദം ആവശ്യമാണ്. അനുമതി ലഭിച്ചാൽ നിങ്ങൾക്ക് ഫണ്ട് കാണാനാകും.",
-                "Under rule 9, adding a new member needs everyone's approval. You can see the fund once approved."
+                "നിയമം 1(d) അനുസരിച്ച് പുതിയ അംഗത്തെ ഉൾപ്പെടുത്താൻ എല്ലാ ഗ്രൂപ്പംഗങ്ങളുടെയും അനുവാദം ആവശ്യമാണ്. അനുമതി ലഭിച്ചാൽ നിങ്ങൾക്ക് ഫണ്ട് കാണാനാകും.",
+                "Under rule 1(d), adding a new member needs everyone's approval. You can see the fund once approved."
               )}
         </p>
         {removed ? (

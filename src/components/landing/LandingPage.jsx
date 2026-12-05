@@ -357,7 +357,7 @@ function LedgerPanel() {
                 {story.paid} of {DEMO_MEMBERS.length} paid
               </>
             )}{" "}
-            · Rule 9 protected
+            · Rule 1(d) protected
           </span>
         </div>
       </div>
@@ -589,7 +589,7 @@ export default function LandingPage() {
               &ldquo;No new member without everyone&apos;s consent.&rdquo;
             </p>
             <p className="mt-4 text-[12.5px] uppercase tracking-[0.18em] text-muted-foreground">
-              FUND rule 9
+              FUND rule 1(d)
             </p>
           </div>
         </section>

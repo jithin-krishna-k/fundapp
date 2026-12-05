@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { addDays, isFundWeekStart, isoDate, parseDay, weeksBetween } from "@/lib/format";
 import { withEnglish } from "@/lib/notification-text";
-import { borrowingInterest } from "@/lib/finance";
+import { borrowingInterest, lateInterest, RULE_DEFAULTS, ruleSetting, weekDueDate } from "@/lib/finance";
 import { isDeveloperEmail } from "@/lib/developer";
 import { planAllocation } from "@/lib/allocation";
 
@@ -80,12 +80,8 @@ async function ensureSettingsUnlocked(b44) {
   return b44.entities.FundSettings.create({
     group_name: "FUND",
     currency: "INR",
-    weekly_amount: 250,
     week_start_day: 1,
-    late_interest_per_week: 10,
-    late_interest_grace_weeks: 2,
-    borrowing_interest_percent: 1,
-    borrowing_interest_mode: "flat",
+    ...RULE_DEFAULTS,
     emergency_requires_all: true,
   });
 }
@@ -230,7 +226,7 @@ export const ensureMember = createServerFn({ method: "POST" })
       return { member: raced, settings, cycle, isFirst: false };
     }
 
-    // Rule 9: every active member votes on the request (not just admins).
+    // Rule 1(d): every active member votes on the request (not just admins).
     if (!bootstrap) await announceMembershipRequest(b44, member.full_name);
     return { member, settings, cycle, isFirst: bootstrap };
   });
@@ -252,12 +248,22 @@ export const removeMember = createServerFn({ method: "POST" })
       throw Object.assign(new Error("Remove this member's admin role first, then remove them."), { status: 400 });
     }
 
+    // 5(d): nothing is refunded now. removed_date is kept with join_date so the Onam settlement pays
+    // back what they paid plus their share of interest and fines up to today.
     const removed = await b44.entities.Member.update(target.id, { status: "inactive", removed_date: today() });
+    await notifyAll(b44, [target], {
+      title: "ഫണ്ടിൽ നിന്ന് ഒഴിവാക്കി",
+      title_en: "You've left the fund",
+      body: "നിയമം 5(d): നിങ്ങൾ അടച്ച തുകയും ഇന്നുവരെയുള്ള പലിശ/പിഴ വിഹിതവും ഓണത്തിന് ഫണ്ട് പിരിയുമ്പോൾ നൽകും.",
+      body_en: "Rule 5(d): what you paid in, plus your share of interest and fines up to today, is paid back at the Onam settlement.",
+      type: "general",
+      link: "/",
+    });
     await audit(b44, user.email, "remove_member", "Member", target.id, target.full_name);
     return { ok: true, member: removed };
   });
 
-/* ── membership voting (rule 9: no new member without everyone's consent) ── */
+/* ── membership voting (rule 1(d): no new member without everyone's consent) ── */
 
 // Every active member must approve a pending member; a single rejection declines the request.
 // Only votes from members who are active right now count, so the bar moves with the group.
@@ -398,7 +404,7 @@ export const voteMembership = createServerFn({ method: "POST" })
     return { ok: true, ...tally };
   });
 
-// Super admin override: activate a pending request without waiting for every vote (rule 9 voting
+// Super admin override: activate a pending request without waiting for every vote (rule 1(d) voting
 // stays the normal path). Recorded on the member and in the audit log so the group can see it.
 export const adminActivateMember = createServerFn({ method: "POST" })
   .middleware([requireUser])
@@ -478,7 +484,7 @@ export const generateWeek = createServerFn({ method: "POST" })
         week_label: `${isoDate(start)} → ${isoDate(end)}`,
         week_start: data.week_start,
         week_end: isoDate(end),
-        due_date: isoDate(end),
+        due_date: weekDueDate(data.week_start, settings),
         amount_due: Number(settings.weekly_amount) || 250,
         amount_paid: 0,
         status: "pending",
@@ -547,7 +553,7 @@ async function allocateToWeeks(b44, { member, cycle, settings, amount, method, p
         week_label: `${a.week_start} → ${a.week_end}`,
         week_start: a.week_start,
         week_end: a.week_end,
-        due_date: a.week_end,
+        due_date: weekDueDate(a.week_start, settings),
         amount_due: a.amount_due,
         amount_paid: a.amount_before + a.amount,
         status: a.settles ? "paid" : "partial",
@@ -637,6 +643,86 @@ export const recordPayment = createServerFn({ method: "POST" })
       await audit(b44, user.email, "contribution_payment", "Transaction", txn.id,
         `${data.method} ₹${amount} → ${plan.weeksCovered} week(s)${data.reference ? ` · ref ${data.reference}` : ""}`);
       return { transaction: txn, allocations: plan.allocations, weeksCovered: plan.weeksCovered, fullWeeks: plan.fullWeeks };
+    });
+  });
+
+/* ── late fines (rule 4(d)) ──────────────────────────────────────────── */
+
+// Outstanding fines on a member's weeks, oldest first.
+async function memberFines(b44, memberId, cycle, settings) {
+  const rows = asArray(await b44.entities.Contribution.filter({ member_id: memberId, cycle_id: cycle.id }));
+  return rows
+    .map((row) => ({ row, ...lateInterest(row, settings) }))
+    .filter((f) => f.fineDue > 0)
+    .sort((a, b) => (a.row.week_start < b.row.week_start ? -1 : 1));
+}
+
+// Cash handler / admin records a fine payment. It is applied to the member's oldest unpaid fines
+// and enters the ledger as `late_interest`, so it is shared out at Onam with the interest (5(b)).
+export const recordFinePayment = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(
+    z.object({
+      member_id: z.string().min(1),
+      amount: z.number().positive().max(1_000_000),
+      method: z.enum(["cash", "online"]),
+      payment_date: isoDay,
+      reference: z.string().trim().max(100).optional(),
+      screenshot_uri: z.string().max(200).optional(),
+    })
+  )
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const user = context.user;
+    const me = await memberFor(b44, user);
+    if (!isHandler(user, me)) throw deny("Only the cash handler or super admin can record fines.");
+    if (data.payment_date > today()) throw Object.assign(new Error("The payment date can't be in the future."), { status: 400 });
+    if (data.method === "online" && !data.screenshot_uri) {
+      throw Object.assign(new Error("Upload the payment proof for online payments."), { status: 400 });
+    }
+    const member = await b44.entities.Member.get(data.member_id);
+    const settings = await ensureSettings(b44);
+    const cycle = await ensureCycle(b44);
+    const amount = Math.round(data.amount * 100) / 100;
+
+    return serial(`pay:${member.id}`, async () => {
+      const fines = await memberFines(b44, member.id, cycle, settings);
+      const owed = Math.round(fines.reduce((sum, f) => sum + f.fineDue, 0) * 100) / 100;
+      if (owed <= 0) throw Object.assign(new Error(`${member.full_name} has no fines to pay.`), { status: 400 });
+      if (amount > owed) throw Object.assign(new Error(`${member.full_name} owes ₹${owed} in fines — enter at most that.`), { status: 400 });
+
+      let left = amount;
+      const allocations = [];
+      for (const f of fines) {
+        if (left <= 0) break;
+        const take = Math.min(f.fineDue, left);
+        await b44.entities.Contribution.update(f.row.id, { fine_paid: Math.round((f.finePaid + take) * 100) / 100 });
+        allocations.push({ contribution_id: f.row.id, week_start: f.row.week_start, amount: take });
+        left = Math.round((left - take) * 100) / 100;
+      }
+
+      const recorder = user.full_name || user.email;
+      const txn = await b44.entities.Transaction.create({
+        ref: await nextRef(b44),
+        cycle_id: cycle.id,
+        member_id: member.id,
+        member_name: member.full_name,
+        category: "late_interest",
+        amount,
+        direction: "in",
+        method: data.method,
+        status: "verified",
+        txn_date: data.payment_date,
+        reference: data.reference || undefined,
+        screenshot_url: data.screenshot_uri || undefined,
+        description: `Late fine (rule 4(d)) · ${allocations.length} week(s)`,
+        recorded_by: recorder,
+        verified_by: recorder,
+        verified_date: today(),
+        allocations,
+      });
+      await audit(b44, user.email, "fine_paid", "Transaction", txn.id, `${member.full_name} ₹${amount}`);
+      return { transaction: txn, owedBefore: owed, remaining: Math.round((owed - amount) * 100) / 100 };
     });
   });
 
@@ -813,6 +899,36 @@ export const reviewTransaction = createServerFn({ method: "POST" })
 
 /* ── withdrawals ─────────────────────────────────────────────────────── */
 
+// 3(b): one member may borrow at most 65% of the available pool at a time.
+function assertLoanWithinCap(amount, balance, settings) {
+  if (Number(amount) > balance) {
+    throw Object.assign(new Error("Requested amount is more than the available fund balance."), { status: 400 });
+  }
+  const pct = ruleSetting(settings, "loan_max_pool_percent");
+  const max = Math.floor((balance * pct) / 100);
+  if (Number(amount) > max) {
+    throw Object.assign(new Error(`Rule 3(b): a member can borrow at most ${pct}% of the available pool (₹${max} of ₹${balance}).`), { status: 400 });
+  }
+}
+
+// 4(c): a loan must be settled within 100 days.
+function assertRepaymentWithinLimit(fromDate, expected, settings) {
+  const maxDays = ruleSetting(settings, "loan_max_days");
+  const last = isoDate(addDays(fromDate || today(), maxDays));
+  if (!expected || expected < (fromDate || today())) {
+    throw Object.assign(new Error("Pick an expected repayment date on or after the request date."), { status: 400 });
+  }
+  if (expected > last) {
+    throw Object.assign(new Error(`Rule 4(c): a loan must be repaid within ${maxDays} days (by ${last}).`), { status: 400 });
+  }
+}
+
+// 4(a): the rates a loan is charged, frozen on it when it is requested.
+const loanRates = (settings) => ({
+  interest_week_percent: ruleSetting(settings, "loan_interest_week_percent"),
+  interest_month_percent: ruleSetting(settings, "loan_interest_month_percent"),
+});
+
 export const createWithdrawal = createServerFn({ method: "POST" })
   .middleware([requireUser])
   .validator(
@@ -833,9 +949,8 @@ export const createWithdrawal = createServerFn({ method: "POST" })
     const settings = await ensureSettings(b44);
     const cycle = await ensureCycle(b44);
     const { balance } = ledger(await verifiedTxns(b44));
-    if (data.amount > balance) {
-      throw Object.assign(new Error("Requested amount is more than the available fund balance."), { status: 400 });
-    }
+    assertLoanWithinCap(data.amount, balance, settings);
+    assertRepaymentWithinLimit(data.request_date, data.expected_repayment_date, settings);
 
     const created = await b44.entities.Withdrawal.create({
       cycle_id: cycle.id,
@@ -848,8 +963,7 @@ export const createWithdrawal = createServerFn({ method: "POST" })
       expected_repayment_date: data.expected_repayment_date,
       explanation: data.explanation,
       status: "submitted",
-      interest_mode: settings.borrowing_interest_mode || "flat",
-      interest_percent: Number(settings.borrowing_interest_percent) || 1,
+      ...loanRates(settings),
       amount_paid: 0,
       interest_paid: 0,
       available_balance_at_request: balance,
@@ -871,8 +985,9 @@ export const decideWithdrawal = createServerFn({ method: "POST" })
   .validator(
     z.object({
       id: z.string(),
-      action: z.enum(["review", "approve", "reject", "disburse"]),
-      note: z.string().max(400).optional(),
+      // "reason" adds / changes the reason on an already-rejected request.
+      action: z.enum(["review", "approve", "reject", "reason", "disburse"]),
+      note: z.string().trim().max(400).optional(),
       method: z.enum(["cash", "online"]).optional(),
     })
   )
@@ -890,28 +1005,46 @@ export const decideWithdrawal = createServerFn({ method: "POST" })
       return { ok: true };
     }
 
-    if (data.action === "reject") {
+    if (data.action === "reject" || data.action === "reason") {
+      if (!data.note || data.note.length < 3) {
+        throw Object.assign(new Error("Give a reason for rejecting this request."), { status: 400 });
+      }
+      if (data.action === "reject" && !["submitted", "under_review"].includes(w.status)) {
+        throw Object.assign(new Error("Only a request that hasn't been approved can be rejected."), { status: 400 });
+      }
+      if (data.action === "reason" && w.status !== "rejected") {
+        throw Object.assign(new Error("This request isn't rejected."), { status: 400 });
+      }
+      const by = user.full_name || user.email;
       await b44.entities.Withdrawal.update(w.id, {
         status: "rejected",
         decision_note: data.note,
-        approved_by: user.full_name || user.email,
-        approved_date: today(),
+        ...(data.action === "reject" ? { approved_by: by, approved_date: today() } : { reason_added_by: by, reason_added_date: today() }),
       });
-      await audit(b44, user.email, "withdrawal_rejected", "Withdrawal", w.id, data.note || "");
+      const member = w.member_id ? await b44.entities.Member.get(w.member_id).catch(() => null) : null;
+      if (member) {
+        await notifyAll(b44, [member], {
+          title: "ഫണ്ട് അഭ്യർത്ഥന നിരസിച്ചു",
+          title_en: "Fund request rejected",
+          body: `നിങ്ങളുടെ ₹${w.amount} അഭ്യർത്ഥന നിരസിച്ചു. കാരണം: ${data.note}`,
+          body_en: `Your ₹${w.amount} request was rejected. Reason: ${data.note}`,
+          type: "request_status",
+          link: "/request-fund",
+        });
+      }
+      await audit(b44, user.email, data.action === "reject" ? "withdrawal_rejected" : "withdrawal_reason_added", "Withdrawal", w.id, data.note);
       return { ok: true };
     }
 
     if (data.action === "approve") {
-      if (Number(w.amount) > balance) {
-        throw Object.assign(new Error("Available balance is not enough to approve this request."), { status: 400 });
-      }
       const settings = await ensureSettings(b44);
+      // The pool may have changed since the request; re-check the 65% cap (rule 3(b)).
+      assertLoanWithinCap(w.amount, balance, settings);
       await b44.entities.Withdrawal.update(w.id, {
         status: "approved",
         approved_by: user.full_name || user.email,
         approved_date: today(),
-        interest_mode: w.interest_mode || settings.borrowing_interest_mode || "flat",
-        interest_percent: Number(w.interest_percent) || Number(settings.borrowing_interest_percent) || 1,
+        ...(w.interest_week_percent === undefined ? loanRates(settings) : {}),
         decision_note: data.note,
       });
       await audit(b44, user.email, "withdrawal_approved", "Withdrawal", w.id, `₹${w.amount}`);
@@ -1114,12 +1247,37 @@ export const voteEmergency = createServerFn({ method: "POST" })
     }
 
     if (approved) {
+      // Rule 3(c): an emergency approved by everyone gets priority — it becomes an approved loan
+      // the admin can disburse straight away (repaid like any loan, rules 4(a) and 4(c)). The
+      // group's unanimous decision stands in for the 65% cap.
+      const settings = await ensureSettings(b44);
+      const loan = await b44.entities.Withdrawal.create({
+        cycle_id: request.cycle_id,
+        member_id: request.member_id,
+        member_name: request.member_name,
+        member_email: request.member_email,
+        amount: Number(request.amount),
+        purpose: `Emergency (${request.case_type})`,
+        explanation: request.description,
+        request_date: today(),
+        expected_repayment_date: isoDate(addDays(today(), ruleSetting(settings, "loan_max_days"))),
+        status: "approved",
+        priority: "emergency",
+        emergency_id: request.id,
+        approved_by: "Group (unanimous)",
+        approved_date: today(),
+        ...loanRates(settings),
+        amount_paid: 0,
+        interest_paid: 0,
+      });
+      await b44.entities.Emergency.update(request.id, { withdrawal_id: loan.id });
       await notifyAll(b44, members, {
         title: "അടിയന്തിര അഭ്യർത്ഥന അംഗീകരിച്ചു",
         body: `${request.member_name} ന്റെ ₹${request.amount} അടിയന്തിര അഭ്യർത്ഥന എല്ലാവരുടെയും അനുമതിയോടെ അംഗീകരിച്ചു.`,
         type: "emergency",
         link: "/emergency",
       });
+      await audit(b44, context.user.email, "emergency_approved", "Emergency", request.id, `₹${request.amount} → loan ${loan.id}`);
     }
     return { ok: true, approvals, required };
   });
@@ -1225,62 +1383,104 @@ export const distributeInterest = createServerFn({ method: "POST" })
     const me = await memberFor(b44, user);
     if (!isAdmin(user, me)) throw deny("Only the super admin can distribute interest.");
 
-    const members = await activeMembers(b44);
-    if (!members.length) throw Object.assign(new Error("There are no active members yet."), { status: 400 });
-
-    const { interest, distributed } = ledger(await verifiedTxns(b44));
-    const available = Math.floor(interest - distributed);
-    if (available <= 0) throw Object.assign(new Error("No interest is available to distribute."), { status: 400 });
-
-    const per = Math.floor(available / members.length);
-    if (per <= 0) throw Object.assign(new Error("The amount is too small to split."), { status: 400 });
-    const total = per * members.length;
     const cycle = await ensureCycle(b44);
-    const stamp = user.full_name || user.email;
+    const distribution = await runDistribution(b44, { cycle, stamp: user.full_name || user.email, actor: user.email, notes: data.notes });
+    if (!distribution) throw Object.assign(new Error("No interest or fines are waiting to be shared."), { status: 400 });
+    return distribution;
+  });
 
-    const allocations = members.map((m) => ({ member_id: m.id, member_name: m.full_name, amount: per }));
+// Members who were in the fund on `day`: joined on or before it and still active, or left after it.
+// (5(d): someone who leaves keeps their share of what came in while they were a member.)
+function memberOnDay(m, day) {
+  if (m.join_date && m.join_date > day) return false;
+  if (m.status === "active") return true;
+  return m.status === "inactive" && !!m.join_date && !!m.removed_date && m.removed_date >= day;
+}
 
-    const distribution = await b44.entities.InterestDistribution.create({
+/**
+ * 5(b) + 5(d): share every interest / fine receipt not yet shared. Each receipt is split equally
+ * among the members on the day it came in (paise-exact: the few leftover paise go one each to
+ * the first members by id, so every rupee is accounted for). Receipts are tagged with the
+ * distribution id so they are never shared twice. Returns null when there is nothing to share.
+ */
+async function runDistribution(b44, { cycle, stamp, actor, notes }) {
+  const everyone = asArray(await b44.entities.Member.list({ limit: 1000 })).filter((m) => !isDeveloperEmail(m.user_email));
+  const receipts = (await verifiedTxns(b44)).filter(
+    (t) => (t.category === "late_interest" || t.category === "borrowing_interest") && !t.distribution_id
+  );
+  const shares = new Map(); // member id → paise
+  const used = [];
+  for (const t of receipts) {
+    const day = t.txn_date || today();
+    const eligible = everyone.filter((m) => memberOnDay(m, day)).sort((a, b) => (a.id < b.id ? -1 : 1));
+    if (!eligible.length) continue;
+    const paise = Math.round(Number(t.amount) * 100);
+    const base = Math.floor(paise / eligible.length);
+    let extra = paise - base * eligible.length;
+    for (const m of eligible) {
+      shares.set(m.id, (shares.get(m.id) || 0) + base + (extra > 0 ? 1 : 0));
+      if (extra > 0) extra--;
+    }
+    used.push(t);
+  }
+  if (!used.length) return null;
+
+  const byId = new Map(everyone.map((m) => [m.id, m]));
+  const allocations = [...shares]
+    .filter(([, p]) => p > 0)
+    .map(([id, p]) => ({ member_id: id, member_name: byId.get(id)?.full_name, amount: p / 100, left: byId.get(id)?.status !== "active" }));
+  const total = allocations.reduce((sum, a) => sum + Math.round(a.amount * 100), 0) / 100;
+  const amounts = new Set(allocations.map((a) => a.amount));
+
+  const distribution = await b44.entities.InterestDistribution.create({
+    cycle_id: cycle.id,
+    total_amount: total,
+    per_member: amounts.size === 1 ? allocations[0].amount : null,
+    member_count: allocations.length,
+    distributed_date: today(),
+    status: "completed",
+    notes,
+    initiated_by: stamp,
+    allocations,
+    source_transaction_ids: used.map((t) => t.id),
+  });
+  for (const t of used) await b44.entities.Transaction.update(t.id, { distribution_id: distribution.id });
+
+  await b44.entities.Transaction.bulkCreate(
+    allocations.map((a) => ({
+      ref: `INT-${distribution.id.slice(-6).toUpperCase()}`,
       cycle_id: cycle.id,
-      total_amount: total,
-      per_member: per,
-      member_count: members.length,
-      distributed_date: today(),
-      status: "completed",
-      notes: data.notes,
-      initiated_by: stamp,
-      allocations,
-    });
+      member_id: a.member_id,
+      member_name: a.member_name,
+      category: "interest_distribution",
+      amount: a.amount,
+      direction: "out",
+      method: "cash",
+      status: "verified",
+      txn_date: today(),
+      description: "Interest & fines share (rule 5(b))",
+      recorded_by: stamp,
+      verified_by: stamp,
+      verified_date: today(),
+      related_id: distribution.id,
+    }))
+  );
 
-    await b44.entities.Transaction.bulkCreate(
-      members.map((m) => ({
-        ref: `INT-${distribution.id.slice(-6).toUpperCase()}`,
-        cycle_id: cycle.id,
-        member_id: m.id,
-        member_name: m.full_name,
-        category: "interest_distribution",
-        amount: per,
-        direction: "out",
-        method: "cash",
-        status: "verified",
-        txn_date: today(),
-        description: "Interest distribution",
-        recorded_by: stamp,
-        verified_by: stamp,
-        verified_date: today(),
-        related_id: distribution.id,
-      }))
-    );
-
-    await notifyAll(b44, members, {
+  const recipients = allocations.map((a) => byId.get(a.member_id)).filter(Boolean);
+  for (const a of allocations) {
+    const m = byId.get(a.member_id);
+    if (!m) continue;
+    await notifyAll(b44, [m], {
       title: "പലിശ വിതരണം",
-      body: `₹${per} വീതം എല്ലാ അംഗങ്ങൾക്കും പലിശ വിതരണം ചെയ്തു.`,
+      body: `പലിശയിലും പിഴയിലും നിന്നുള്ള നിങ്ങളുടെ വിഹിതം: ₹${a.amount}.`,
+      body_en: `Your share of the interest and fines: ₹${a.amount}.`,
       type: "interest_distribution",
       link: "/interest",
     });
-    await audit(b44, user.email, "interest_distributed", "InterestDistribution", distribution.id, `₹${total}`);
-    return distribution;
-  });
+  }
+  await audit(b44, actor, "interest_distributed", "InterestDistribution", distribution.id, `₹${total} to ${recipients.length} member(s)`);
+  return distribution;
+}
 
 /* ── rule amendments ─────────────────────────────────────────────────── */
 
@@ -1376,6 +1576,11 @@ export const voteRuleChange = createServerFn({ method: "POST" })
     }
     await b44.entities.FundRule.create({
       number: proposal.rule_number,
+      // Keep the document code / section / order; the English text is the old one until re-translated.
+      code: previous[0]?.code,
+      section: previous[0]?.section,
+      position: previous[0]?.position,
+      source: "amendment",
       text_ml: proposal.proposed_text,
       text_en: previous[0]?.text_en || "",
       version,
@@ -1412,14 +1617,50 @@ export const closeCycle = createServerFn({ method: "POST" })
       throw Object.assign(new Error("Settle outstanding loans before closing the cycle."), { status: 400 });
     }
 
-    const { balance } = ledger(await verifiedTxns(b44));
+    // 5(b): share any interest / fines still waiting before the books close.
+    const stamp = user.full_name || user.email;
+    await runDistribution(b44, { cycle, stamp, actor: user.email, notes: `Onam settlement · ${cycle.name}` });
+
+    const txns = await verifiedTxns(b44);
+    const { balance } = ledger(txns);
     const members = await activeMembers(b44);
+
+    // 5(c) / 5(d): one settlement line per member — what they paid in this cycle plus their share
+    // of interest and fines. Active members then choose to withdraw or carry forward; members who
+    // left are paid out now (rule 5(d): only at Onam).
+    const everyone = asArray(await b44.entities.Member.list({ limit: 1000 })).filter((m) => !isDeveloperEmail(m.user_email));
+    const sum = (memberId, category) =>
+      Math.round(
+        txns
+          .filter((t) => t.member_id === memberId && t.category === category && (!t.cycle_id || t.cycle_id === cycle.id))
+          .reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100
+      ) / 100;
+    const lines = everyone
+      .filter((m) => m.status === "active" || (m.status === "inactive" && m.join_date && m.removed_date && m.removed_date >= cycle.start_date))
+      .map((m) => {
+        const base = sum(m.id, "weekly_contribution");
+        const share = sum(m.id, "interest_distribution");
+        return {
+          cycle_id: cycle.id,
+          member_id: m.id,
+          member_name: m.full_name,
+          member_email: m.user_email,
+          left_date: m.status === "active" ? null : m.removed_date,
+          base_amount: base,
+          interest_share: share,
+          total: Math.round((base + share) * 100) / 100,
+          choice: m.status === "active" ? "undecided" : "withdraw",
+        };
+      })
+      .filter((l) => l.base_amount > 0 || l.interest_share > 0);
+    if (lines.length) await b44.entities.CycleSettlement.bulkCreate(lines);
 
     await b44.entities.FundCycle.update(cycle.id, {
       status: "closed",
       closed_date: today(),
       closing_balance: balance,
       member_count: members.length,
+      settlement_count: lines.length,
       notes: data.notes,
     });
 
@@ -1430,7 +1671,31 @@ export const closeCycle = createServerFn({ method: "POST" })
       link: "/settings",
     });
     await audit(b44, user.email, "cycle_closed", "FundCycle", cycle.id, `₹${balance}`);
-    return { ok: true, balance };
+    return { ok: true, balance, settlements: lines.length };
+  });
+
+// 5(c): after the Onam settlement each member withdraws their base amount or keeps it in for next
+// year. The member chooses for themselves; the super admin can record it for them.
+export const setSettlementChoice = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ id: z.string().min(1), choice: z.enum(["withdraw", "carry_forward"]) }))
+  .handler(async ({ context, data }) => {
+    const b44 = context.getBase44().asServiceRole;
+    const user = context.user;
+    const me = await memberFor(b44, user);
+    const line = await b44.entities.CycleSettlement.get(data.id);
+    if (!isAdmin(user, me) && line.member_id !== me?.id) throw deny("You can only choose for your own settlement.");
+    if (line.left_date && data.choice === "carry_forward") {
+      throw Object.assign(new Error("A member who left is paid out (rule 5(d))."), { status: 400 });
+    }
+    if (line.paid_out) throw Object.assign(new Error("This settlement is already paid out."), { status: 400 });
+    const updated = await b44.entities.CycleSettlement.update(line.id, {
+      choice: data.choice,
+      decided_by: user.full_name || user.email,
+      decided_date: today(),
+    });
+    await audit(b44, user.email, "settlement_choice", "CycleSettlement", line.id, `${line.member_name} → ${data.choice}`);
+    return updated;
   });
 
 export const startCycle = createServerFn({ method: "POST" })
@@ -1607,9 +1872,11 @@ export const saveFundSettings = createServerFn({ method: "POST" })
       weekly_amount: z.number().positive(),
       week_start_day: z.number().int().min(0).max(6),
       late_interest_per_week: z.number().min(0),
-      late_interest_grace_weeks: z.number().min(0),
-      borrowing_interest_percent: z.number().min(0),
-      borrowing_interest_mode: z.enum(["flat", "weekly"]),
+      late_interest_grace_weeks: z.number().int().min(0).max(52),
+      loan_interest_week_percent: z.number().min(0).max(100),
+      loan_interest_month_percent: z.number().min(0).max(100),
+      loan_max_pool_percent: z.number().min(1).max(100),
+      loan_max_days: z.number().int().min(1).max(3650),
       emergency_requires_all: z.boolean(),
     })
   )

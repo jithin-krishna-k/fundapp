@@ -299,7 +299,7 @@ function InviteDialog({ open, onOpenChange, members = [], onInvited, onDone }) {
         </DialogHeader>
         <div className="space-y-3.5">
           <p className="rounded-xl border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2.5 font-mal text-[12.5px] leading-relaxed text-primary/90">
-            {t("നിയമം 9 — പുതിയ അംഗത്തെ ചേർക്കാൻ എല്ലാ അംഗങ്ങളുടെയും അംഗീകാരം വേണം.", "Rule 9 — adding a new member needs every member's approval. No access until then.")}
+            {t("നിയമം 1(d) — പുതിയ അംഗത്തെ ചേർക്കാൻ എല്ലാ അംഗങ്ങളുടെയും അംഗീകാരം വേണം.", "Rule 1(d) — adding a new member needs every member's approval. No access until then.")}
           </p>
           <Field label={t("പേര്", "Name")}>
             <Input value={form.full_name} onChange={(event) => setForm((p) => ({ ...p, full_name: event.target.value }))} />
@@ -551,8 +551,12 @@ function MembershipRequests({ requests, voters, me, isAdmin, onShare, onDone }) 
       <SectionHeading ml="അംഗത്വ അഭ്യർത്ഥനകൾ" en="Membership requests" />
       <p className={`-mt-2 mb-4 text-[13.5px] leading-relaxed text-muted-foreground ${lang === "en" ? "" : "font-mal"}`}>
         {t(
-          "നിയമം 9 — എല്ലാ അംഗങ്ങളും അംഗീകരിച്ചാൽ മാത്രമേ പുതിയ അംഗം ചേരൂ. ഒരാൾ നിരസിച്ചാൽ അഭ്യർത്ഥന റദ്ദാകും.",
-          "Rule 9 — a new member joins only when every member approves. One rejection declines the request."
+          "നിയമം 1(d) — എല്ലാ അംഗങ്ങളും അംഗീകരിച്ചാൽ മാത്രമേ പുതിയ അംഗം ചേരൂ. ഒരാൾ നിരസിച്ചാൽ അഭ്യർത്ഥന റദ്ദാകും.",
+          "Rule 1(d) — a new member joins only when every member approves. One rejection declines the request."
+        )}{" "}
+        {t(
+          "ഒഴിവാക്കാനാകാത്ത സാഹചര്യങ്ങളിൽ സൂപ്പർ അഡ്മിന് നേരിട്ട് അംഗീകരിക്കാം — അത് ഓഡിറ്റ് ലോഗിൽ രേഖപ്പെടുത്തുകയും എല്ലാ അംഗങ്ങളെയും അറിയിക്കുകയും ചെയ്യും.",
+          "Exception: the super admin can approve directly when needed — this is written to the audit log and announced to every member."
         )}
       </p>
       <div className="grid gap-4 md:grid-cols-2">

@@ -12,9 +12,20 @@ import { Button } from "@/components/ui/button";
 import { useFund } from "@/lib/FundContext";
 import { useAuth } from "@/lib/AuthContext";
 import { addDays, formatDate, inr, isoDate, parseDay } from "@/lib/format";
-import { closeCycle, saveFundSettings, startCycle, updateCycleDates } from "@/lib/server-fns";
+import { dayDiff, ruleSetting } from "@/lib/finance";
+import { closeCycle, saveFundSettings, setSettlementChoice, startCycle, updateCycleDates } from "@/lib/server-fns";
 import { cn } from "@/lib/utils";
 import { useLang } from "@/lib/LangContext";
+
+// Fund rule numbers the super admin can tune (defaults = the 2026 rules document).
+const RULE_FIELDS = [
+  { key: "late_interest_per_week", rule: "4(d)", ml: "പിഴ / ആഴ്ച (₹)", en: "Late fine / week (₹)", hintMl: "അടവ് മുടങ്ങിയാൽ", hintEn: "For a missed weekly payment" },
+  { key: "late_interest_grace_weeks", rule: "4(d)", ml: "പിഴയില്ലാത്ത ആഴ്ചകൾ", en: "Fine-free weeks", hintMl: "മുടങ്ങിയ ശേഷം പിഴയില്ലാത്ത ആഴ്ചകൾ", hintEn: "Overdue weeks before the fine starts" },
+  { key: "loan_interest_week_percent", rule: "4(a)", step: "0.1", ml: "7 ദിവസത്തിനകം പലിശ (%)", en: "Interest if repaid in 7 days (%)", hintMl: "ഒറ്റത്തവണ", hintEn: "Charged once" },
+  { key: "loan_interest_month_percent", rule: "4(a)", step: "0.1", ml: "പ്രതിമാസ പലിശ (%)", en: "Monthly interest after week 1 (%)", hintMl: "ഓരോ 30 ദിവസത്തിനും", hintEn: "Per 30 days (part-months count)" },
+  { key: "loan_max_pool_percent", rule: "3(b)", ml: "പരമാവധി വായ്പ (പൂളിന്റെ %)", en: "Max loan (% of pool)", hintMl: "ഒരു അംഗത്തിന് ഒരു സമയം", hintEn: "Per member, at a time" },
+  { key: "loan_max_days", rule: "4(c)", ml: "തിരിച്ചടവ് പരിധി (ദിവസം)", en: "Repay within (days)", hintMl: "വായ്പ നൽകിയ ദിവസം മുതൽ", hintEn: "From the day the loan is paid out" },
+];
 
 export const Route = createFileRoute("/_authed/settings")({
   component: SettingsPage,
@@ -35,15 +46,21 @@ function SettingsPage() {
     setForm({
       weekly_amount: String(settings.weekly_amount ?? 250),
       week_start_day: String(settings.week_start_day ?? 1),
-      late_interest_per_week: String(settings.late_interest_per_week ?? 10),
-      late_interest_grace_weeks: String(settings.late_interest_grace_weeks ?? 2),
-      borrowing_interest_percent: String(settings.borrowing_interest_percent ?? 1),
-      borrowing_interest_mode: settings.borrowing_interest_mode || "flat",
+      ...Object.fromEntries(RULE_FIELDS.map((f) => [f.key, String(ruleSetting(settings, f.key))])),
       emergency_requires_all: settings.emergency_requires_all !== false,
     });
   }, [settings, form]);
 
   const cashHandler = members.find((m) => m.fund_role === "cash_handler" && m.status === "active");
+  // Rule 4(f): how long the current handler has held the cash (since the last handover to them).
+  const handlerSince = cashHandler
+    ? handovers
+        .filter((h) => h.to_member_id === cashHandler.id || h.to_member_name === cashHandler.full_name)
+        .map((h) => h.handover_date)
+        .sort()
+        .pop() || cashHandler.join_date
+    : null;
+  const handlerDays = handlerSince ? dayDiff(handlerSince, new Date()) : null;
 
   const save = async () => {
     if (!form) return;
@@ -53,10 +70,7 @@ function SettingsPage() {
         data: {
           weekly_amount: Number(form.weekly_amount),
           week_start_day: cycle?.start_date ? parseDay(cycle.start_date).getDay() : Number(form.week_start_day),
-          late_interest_per_week: Number(form.late_interest_per_week),
-          late_interest_grace_weeks: Number(form.late_interest_grace_weeks),
-          borrowing_interest_percent: Number(form.borrowing_interest_percent),
-          borrowing_interest_mode: form.borrowing_interest_mode,
+          ...Object.fromEntries(RULE_FIELDS.map((f) => [f.key, Number(form[f.key])])),
           emergency_requires_all: form.emergency_requires_all,
         },
       });
@@ -130,71 +144,25 @@ function SettingsPage() {
                   ))}
                 </select>
               </Field>
-              <Field label={t("കാലതാമസ പലിശ / ആഴ്ച (₹)", "Late interest / week (₹)")}>
-                <Input
-                  type="number"
-                  value={form.late_interest_per_week}
-                  disabled={!isAdmin}
-                  onChange={(event) => setForm((p) => ({ ...p, late_interest_per_week: event.target.value }))}
-                />
-              </Field>
-              <Field
-                label={t("പലിശ ഇല്ലാത്ത ആഴ്ചകൾ", "Interest-free weeks")}
-                hint={t("ആദ്യത്തെ എത്ര ആഴ്ച പലിശയില്ല", "How many weeks pass without interest")}
-              >
-                <Input
-                  type="number"
-                  value={form.late_interest_grace_weeks}
-                  disabled={!isAdmin}
-                  onChange={(event) => setForm((p) => ({ ...p, late_interest_grace_weeks: event.target.value }))}
-                />
-              </Field>
-              <Field label={t("വായ്പ പലിശ (%)", "Borrowing interest (%)")}>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={form.borrowing_interest_percent}
-                  disabled={!isAdmin}
-                  onChange={(event) => setForm((p) => ({ ...p, borrowing_interest_percent: event.target.value }))}
-                />
-              </Field>
-            </div>
-
-            <div>
-              <span className="mb-1.5 block font-mal text-[13px] text-muted-foreground">
-                {t("വായ്പ പലിശ കണക്കാക്കുന്ന രീതി", "How borrowing interest is calculated")}
-              </span>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {[
-                  {
-                    value: "flat",
-                    label: t("ഒരു തവണ മാത്രം", "Once only"),
-                    hint: t("₹10,000 വായ്പയ്ക്ക് ₹100 പലിശ (ഒരിക്കൽ)", "₹100 interest on a ₹10,000 loan (one time)"),
-                  },
-                  {
-                    value: "weekly",
-                    label: t("ആഴ്ചതോറും", "Every week"),
-                    hint: t("ഓരോ ആഴ്ചയും 1% വീതം കൂടും", "Adds 1% for each week it stays open"),
-                  },
-                ].map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
+              {RULE_FIELDS.map((f) => (
+                <Field key={f.key} label={`${t(f.ml, f.en)} · ${f.rule}`} hint={t(f.hintMl, f.hintEn)}>
+                  <Input
+                    type="number"
+                    step={f.step || "1"}
+                    min="0"
+                    value={form[f.key]}
                     disabled={!isAdmin}
-                    onClick={() => setForm((p) => ({ ...p, borrowing_interest_mode: option.value }))}
-                    className={cn(
-                      "rounded-xl border px-3 py-2.5 text-left transition-colors",
-                      form.borrowing_interest_mode === option.value
-                        ? "border-primary/40 bg-primary/10"
-                        : "border-border bg-background/60"
-                    )}
-                  >
-                    <span className="block font-mal text-[13.5px]">{option.label}</span>
-                    <span className="mt-0.5 block font-mal text-[12px] text-muted-foreground">{option.hint}</span>
-                  </button>
-                ))}
-              </div>
+                    onChange={(event) => setForm((p) => ({ ...p, [f.key]: event.target.value }))}
+                  />
+                </Field>
+              ))}
             </div>
+            <p className="rounded-xl border border-dashed border-border bg-background/60 px-3 py-2.5 text-[12.5px] leading-relaxed text-muted-foreground">
+              {t(
+                `ഉദാ: ₹10,000 വായ്പ 7 ദിവസത്തിനകം തിരിച്ചടച്ചാൽ ₹${(10000 * Number(form.loan_interest_week_percent || 0)) / 100} പലിശ; 2 മാസം നീണ്ടാൽ ₹${(10000 * Number(form.loan_interest_month_percent || 0) * 2) / 100}.`,
+                `Example: a ₹10,000 loan repaid within 7 days pays ₹${(10000 * Number(form.loan_interest_week_percent || 0)) / 100} interest; kept 2 months, ₹${(10000 * Number(form.loan_interest_month_percent || 0) * 2) / 100}.`
+              )}
+            </p>
 
             {isAdmin && (
               <Button onClick={save} disabled={busy} className="rounded-full bg-primary px-5 py-2.5 text-[13.5px] text-primary-foreground">
@@ -268,8 +236,12 @@ function SettingsPage() {
           </div>
         )}
         <p className="mt-2 font-mal text-[12px] leading-relaxed text-muted-foreground">
-          {t("ഓണം / വിഷു / ന്യൂ ഇയർ സമയത്ത് ഫണ്ട് പിരിഞ്ഞ് പുനരാരംഭിക്കുന്നു (നിയമം 15). പഴയ രേഖകൾ ഒരിക്കലും നീക്കം ചെയ്യില്ല.", "The fund is settled and restarted at Onam / Vishu / New Year (rule 15). Old records are never deleted.")}
+          {t(
+            "എല്ലാ വർഷവും ഓണത്തിന് ഫണ്ട് കണക്കെടുത്ത് പിരിയുന്നു (നിയമം 5(a)). അവസാനിപ്പിക്കുമ്പോൾ ബാക്കിയുള്ള പലിശയും പിഴയും വിതരണം ചെയ്ത് ഓരോ അംഗത്തിന്റെയും കണക്ക് തയ്യാറാക്കും. പഴയ രേഖകൾ ഒരിക്കലും നീക്കം ചെയ്യില്ല.",
+            "The fund is settled and closed every year at Onam (rule 5(a)). Closing shares out any remaining interest and fines and prepares each member's settlement. Old records are never deleted."
+          )}
         </p>
+        <SettlementList />
       </section>
 
       <section className="rounded-[1.4rem] border border-border bg-card p-5">
@@ -289,6 +261,15 @@ function SettingsPage() {
             <p className="tnum text-[14.5px]">{inr(summary.cashBalance)}</p>
           </div>
         </div>
+
+        {handlerDays !== null && handlerDays >= 90 && (
+          <p className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-800 dark:text-amber-300">
+            {t(
+              `${handlerDays} ദിവസമായി ഇതേ ഹാൻഡ്ലർ. നിയമം 4(f): ഓരോ 3 മാസം കൂടുമ്പോഴും ഹാൻഡ്ലറെ മാറ്റുന്നത് പരിഗണിക്കാം.`,
+              `Same handler for ${handlerDays} days. Rule 4(f): the group can change the handler every 3 months.`
+            )}
+          </p>
+        )}
 
         {handovers.length > 0 && (
           <div className="mt-4 space-y-2 border-t border-border/70 pt-3">
@@ -330,13 +311,100 @@ function SettingsPage() {
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-dashed border-border bg-background/60 px-3 py-2.5">
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" strokeWidth={1.8} />
           <p className="font-mal text-[12px] leading-relaxed text-muted-foreground">
-            {t("ഈ ആപ്പ് അംഗങ്ങൾക്ക് മാത്രമുള്ളതാണ് (നിയമം 8). ഫണ്ട് വിവരങ്ങൾ പുറത്ത് പങ്കുവയ്ക്കരുത്. എല്ലാ സാമ്പത്തിക മാറ്റങ്ങളും ഓഡിറ്റ് ലോഗിൽ രേഖപ്പെടുത്തുന്നു.", "This app is for members only (rule 8). Don't share fund details outside the group. Every financial change is written to the audit log.")}
+            {t("ഈ ആപ്പ് അംഗങ്ങൾക്ക് മാത്രമുള്ളതാണ് (നിയമം 1(c)). ഫണ്ട് വിവരങ്ങൾ പുറത്ത് പങ്കുവയ്ക്കരുത്. എല്ലാ സാമ്പത്തിക മാറ്റങ്ങളും ഓഡിറ്റ് ലോഗിൽ രേഖപ്പെടുത്തുന്നു.", "This app is for members only (rule 1(c)). Don't share fund details outside the group. Every financial change is written to the audit log.")}
           </p>
         </div>
       </section>
 
       <StartCycleDialog open={cycleOpen} onOpenChange={setCycleOpen} onDone={() => fund.reload()} />
       <CycleDatesDialog open={datesOpen} onOpenChange={setDatesOpen} cycle={cycle} onDone={() => fund.reload()} />
+    </div>
+  );
+}
+
+// Rule 5(c)/5(d): the latest Onam settlement — each member's base amount + share of interest and
+// fines, and whether they withdraw it or keep it in for next year.
+function SettlementList() {
+  const { t } = useLang();
+  const fund = useFund();
+  const { settlements = [], isAdmin, myMember } = fund;
+  const [busy, setBusy] = useState(null);
+  if (!settlements.length) return null;
+  const latestCycle = settlements[0].cycle_id;
+  const lines = settlements
+    .filter((s) => s.cycle_id === latestCycle)
+    .sort((a, b) => (a.member_name || "").localeCompare(b.member_name || ""));
+  const totals = lines.reduce(
+    (acc, l) => ({ withdraw: acc.withdraw + (l.choice === "withdraw" ? l.total : 0), carry: acc.carry + (l.choice === "carry_forward" ? l.total : 0) }),
+    { withdraw: 0, carry: 0 }
+  );
+
+  const choose = async (line, choice) => {
+    setBusy(line.id + choice);
+    try {
+      await setSettlementChoice({ data: { id: line.id, choice } });
+      fund.reload();
+    } catch (error) {
+      toast.error(error?.message || t("സേവ് ചെയ്യാനായില്ല", "Couldn't save"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="mt-5 border-t border-border/70 pt-4">
+      <p className="text-[13.5px] font-medium">{t("ഓണം കണക്കെടുപ്പ്", "Onam settlement")}</p>
+      <p className="mt-0.5 text-[12px] text-muted-foreground">
+        {t(
+          "അടിസ്ഥാന തുക പിൻവലിക്കാനോ അടുത്ത വർഷത്തേക്ക് നിലനിർത്താനോ തിരഞ്ഞെടുക്കുക (നിയമം 5(c)). ഒഴിവായ അംഗങ്ങൾക്ക് തിരികെ നൽകും (5(d)).",
+          "Each member withdraws their base amount or keeps it in for next year (rule 5(c)). Members who left are paid out (5(d))."
+        )}
+      </p>
+      <div className="mt-3 overflow-hidden rounded-xl border border-border">
+        {lines.map((line, i) => {
+          const canChoose = !line.left_date && !line.paid_out && (isAdmin || line.member_id === myMember?.id);
+          return (
+            <div key={line.id} className={cn("flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between", i && "border-t border-border/70")}>
+              <div className="min-w-0">
+                <p className="text-[13.5px]">
+                  {line.member_name}
+                  {line.left_date && <span className="ml-2 text-[11.5px] text-muted-foreground">{t("ഒഴിവായി", "left")} {formatDate(line.left_date)}</span>}
+                </p>
+                <p className="tnum text-[12px] text-muted-foreground">
+                  {inr(line.base_amount)} + {inr(line.interest_share)} {t("വിഹിതം", "share")} = <span className="text-foreground">{inr(line.total)}</span>
+                </p>
+              </div>
+              {canChoose ? (
+                <div className="flex gap-1.5">
+                  {[
+                    ["withdraw", t("പിൻവലിക്കുക", "Withdraw")],
+                    ["carry_forward", t("അടുത്ത വർഷം", "Keep for next year")],
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      onClick={() => choose(line, value)}
+                      disabled={!!busy}
+                      className={cn(
+                        "rounded-full border px-3 py-1 text-[12px]",
+                        line.choice === value ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-foreground/70"
+                      )}
+                    >
+                      {busy === line.id + value ? <Loader2 className="h-3 w-3 animate-spin" /> : label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <StatusPill tone={line.choice === "undecided" ? "pending" : "neutral"}>
+                  {line.choice === "withdraw" ? t("പിൻവലിക്കും", "Withdraw") : line.choice === "carry_forward" ? t("അടുത്ത വർഷം", "Next year") : t("തീരുമാനിച്ചിട്ടില്ല", "Undecided")}
+                </StatusPill>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <p className="tnum mt-2 text-[12px] text-muted-foreground">
+        {t("പിൻവലിക്കൽ", "To pay out")} {inr(totals.withdraw)} · {t("അടുത്ത വർഷം", "Carried forward")} {inr(totals.carry)}
+      </p>
     </div>
   );
 }
