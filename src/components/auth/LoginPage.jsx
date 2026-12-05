@@ -10,6 +10,20 @@ import { loginWithMfa } from "@/lib/authMfa";
 import { sanitizeReturnTo } from "@/lib/authReturnTo";
 import { useLang } from "@/lib/LangContext";
 
+// Neon Auth sends a refused Google sign-in back here as ?error=<code> (errorCallbackURL in base44Client).
+function googleErrorMessage(t) {
+  if (typeof window === "undefined") return "";
+  const code = new URLSearchParams(window.location.search).get("error");
+  if (!code) return "";
+  if (/account.?not.?linked|unable.?to.?link/i.test(code)) {
+    return t(
+      "ഈ ഇമെയിലിന് ഇതിനകം പാസ്‌വേഡ് ഉള്ള ഒരു അക്കൗണ്ട് ഉണ്ട്. താഴെ ഇമെയിലും പാസ്‌വേഡും ഉപയോഗിച്ച് പ്രവേശിക്കുക (പാസ്‌വേഡ് മറന്നെങ്കിൽ 'പാസ്‌വേഡ് മറന്നോ?' ഉപയോഗിക്കുക).",
+      "This email already has an account with a password, so Google can't be used for it yet. Log in with your email and password below (use \"Forgot password?\" if you don't remember it).",
+    );
+  }
+  return t("Google ഉപയോഗിച്ച് പ്രവേശിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക.", `Google sign-in didn't complete (${code}). Please try again.`);
+}
+
 // The /login page. ?returnTo= (or the platform's ?from_url=) is where the visitor
 // goes after signing in — the login gate and the MCP consent page send people here with it.
 export function LoginPage() {
@@ -21,7 +35,7 @@ export function LoginPage() {
   const returnTo = rawReturnTo === "/" ? "/dashboard" : rawReturnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => googleErrorMessage(t));
   const [busy, setBusy] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState(null);
   const [needsAccount, setNeedsAccount] = useState(false);

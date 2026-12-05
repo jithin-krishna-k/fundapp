@@ -128,8 +128,12 @@ export const base44 = {
     },
     loginWithProvider: async (provider, returnTo) => {
       const callbackURL = absolute(returnTo || "/dashboard");
+      // A refused sign-in (e.g. ?error=account_not_linked) comes back to /login, which explains it,
+      // instead of stranding the user on Neon Auth's bare error page.
+      const errorURL = new URL("/login", window.location.origin);
+      if (returnTo && returnTo !== "/dashboard") errorURL.searchParams.set("returnTo", returnTo);
       const data = await auth(
-        authClient.signIn.social({ provider, callbackURL, newUserCallbackURL: callbackURL }),
+        authClient.signIn.social({ provider, callbackURL, newUserCallbackURL: callbackURL, errorCallbackURL: errorURL.href }),
         `Unable to sign in with ${provider}`,
       );
       if (data?.url) window.location.href = data.url;
